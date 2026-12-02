@@ -269,13 +269,12 @@ impl SessionPeer {
         gte: &Option<&mut SeqSegment>,
         seg: &SeqSegment,
     ) -> bool {
-        if let Some(lt) = lt {
-            Self::check_retrans(lt, seg)
-        } else if let Some(gte) = gte {
-            Self::check_retrans(gte, seg)
-        } else {
-            unreachable!()
-        }
+        // lt与gte都可能与当前段重叠，必须都检查：
+        // 乱序段与gte合并后，重传段的起点可能恰好等于gte.seq，此时lt仍指向更早的段
+        lt.as_ref().is_some_and(|lt| Self::check_retrans(lt, seg))
+            || gte
+                .as_ref()
+                .is_some_and(|gte| Self::check_retrans(gte, seg))
     }
 
     // 如果把SeqSegment看作是sequence number的集合，error可认为是seg与lt或gte相交
@@ -1753,6 +1752,55 @@ mod tests {
                 SeqSegment { seq: 5, len: 32 },
                 SeqSegment { seq: 1, len: 3 }
             ]
+        );
+    }
+
+    #[test]
+    fn retrans_with_lower_and_greater_segments() {
+        let mut peer = SessionPeer::default();
+
+        // 模拟抓包中的seq分布：更早的段、先到的乱序段、补洞后与gte合并的段
+        assert_eq!(
+            peer.assert_seq_number(
+                &MetaPacketTcpHeader {
+                    seq: 1000,
+                    ..Default::default()
+                },
+                100
+            ),
+            PacketSeqType::NotCare
+        );
+        assert_eq!(
+            peer.assert_seq_number(
+                &MetaPacketTcpHeader {
+                    seq: 1300,
+                    ..Default::default()
+                },
+                34
+            ),
+            PacketSeqType::Discontinuous
+        );
+        // [1111, 1300)与gte [1300, 1334)合并为[1111, 1334)
+        assert_eq!(
+            peer.assert_seq_number(
+                &MetaPacketTcpHeader {
+                    seq: 1111,
+                    ..Default::default()
+                },
+                189
+            ),
+            PacketSeqType::OutOfOrder
+        );
+        // 重传段起点与gte.seq相同，且存在lt；修复前只检查lt会漏判为OutOfOrder
+        assert_eq!(
+            peer.assert_seq_number(
+                &MetaPacketTcpHeader {
+                    seq: 1111,
+                    ..Default::default()
+                },
+                189
+            ),
+            PacketSeqType::Retrans
         );
     }
 
