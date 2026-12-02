@@ -71,9 +71,9 @@ impl EpcNetIpKey {
         let max_prefix = if is_ipv4 { IPV4_BITS } else { IPV6_BITS };
         Self {
             ip: self.ip
-            & u128::MAX
-                .checked_shl(max_prefix.saturating_sub(masklen) as u32)
-                .unwrap_or(0),
+                & u128::MAX
+                    .checked_shl(max_prefix.saturating_sub(masklen) as u32)
+                    .unwrap_or(0),
             epc_id: self.epc_id,
             masklen: masklen as u8,
         }
@@ -1399,5 +1399,4 @@ mod tests {
         labeler.set_epc_by_cidr("2001:db8::1".parse().unwrap(), 42, &mut endpoint);
         assert_eq!(endpoint.l3_epc_id, 42);
     }
-
 }
