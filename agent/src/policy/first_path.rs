@@ -23,7 +23,7 @@ use std::sync::{
 use ahash::AHashMap;
 use log::{info, warn};
 
-use super::fast_path::{EndpointTableType, FastPath};
+use super::fast_path::{EndpointTableType, FastPath, FastPathCounter};
 use super::{Error as PError, Result as PResult};
 use crate::common::endpoint::{EndpointData, FeatureFlags};
 use crate::common::lookup_key::LookupKey;
@@ -256,6 +256,10 @@ pub struct FirstPath {
 }
 
 impl FirstPath {
+    pub fn policy_table_counter(&self) -> Arc<FastPathCounter> {
+        self.fast.policy_table_counter()
+    }
+
     const VECTOR_MASK_SIZE_MAX: usize = 16;
     const VECTOR_MASK_SIZE_MIN: usize = 4;
     const LEVEL_MIN: usize = 1;

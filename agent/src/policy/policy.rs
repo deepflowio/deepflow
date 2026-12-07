@@ -17,16 +17,17 @@
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, RwLock,
+    Arc, RwLock, Weak,
 };
 
 use ahash::AHashMap;
 #[cfg(not(target_os = "windows"))]
 use log::warn;
 use log::{debug, info};
+use public::counter::{Countable, RefCountable};
 use public::enums::IpProtocol;
 
-use super::fast_path::EndpointTableType;
+use super::fast_path::{EndpointTableType, FastPathCounter};
 use super::{
     first_path::FirstPath,
     forward::{Forward, FROM_TRAFFIC_ARP},
@@ -44,6 +45,7 @@ use crate::common::policy::{
 use crate::common::MetaPacket;
 use crate::common::TapPort;
 use crate::common::{FlowAclListener, FlowAclListenerId};
+use crate::utils::stats;
 use npb_pcap_policy::PolicyData;
 use public::proto::agent::{AgentType, RoleType};
 use public::queue::Sender;
@@ -151,6 +153,10 @@ impl Policy {
 
     pub fn set_monitor(&mut self, sender: Arc<Sender<String>>, enabled: Arc<AtomicBool>) {
         self.monitor = Some(PolicyMonitor { sender, enabled });
+    }
+
+    pub fn policy_table_counter(&self) -> Arc<FastPathCounter> {
+        self.table.policy_table_counter()
     }
 
     #[inline]
@@ -825,6 +831,15 @@ impl PolicySetter {
 
     pub fn set_monitor(&mut self, sender: Arc<Sender<String>>, enabled: Arc<AtomicBool>) {
         self.policy().set_monitor(sender, enabled);
+    }
+
+    // 上报所有 FastPathMap 的 policy_table 当前实际存储条目数
+    pub fn register_stats(&self, stats_collector: &stats::Collector) {
+        let counter = self.policy().policy_table_counter();
+        stats_collector.register_countable(
+            &stats::NoTagModule("policy-fast-path"),
+            Countable::Ref(Arc::downgrade(&counter) as Weak<dyn RefCountable>),
+        );
     }
 
     pub fn get_acls(&self) -> &Vec<Arc<Acl>> {

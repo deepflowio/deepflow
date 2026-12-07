@@ -2189,6 +2189,7 @@ impl AgentComponents {
         );
         synchronizer.add_flow_acl_listener(Box::new(policy_setter));
         policy_setter.set_memory_limit(max_memory);
+        policy_setter.register_stats(&stats_collector);
 
         // TODO: collector enabled
         // TODO: packet handler builders
