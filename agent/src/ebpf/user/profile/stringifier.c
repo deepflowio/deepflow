@@ -65,7 +65,7 @@
 // static const char *k_err_tag = "[kernel stack trace error]";
 // static const char *u_err_tag = "[user stack trace error]";
 static const char *i_err_tag = "[interpreter stack trace error]";
-static const char *lost_tag = "[stack trace lost]";
+static const char lost_tag[] = "[stack trace lost]";
 static const char *k_sym_prefix = "[k] ";
 static const char *lib_sym_prefix = "[l] ";
 static const char *u_sym_prefix = "";
@@ -803,6 +803,8 @@ char *resolve_and_gen_stack_trace_str(struct bpf_tracer *t,
 		}
 	}
 
+	/* 为没有写入栈帧时的占位符预留空间。 */
+	len = clib_max(len, (int)sizeof(lost_tag));
 	trace_str = alloc_stack_trace_str(len);
 	if (trace_str == NULL) {
 		ebpf_warning("No available memory space.\n");
@@ -841,31 +843,8 @@ char *resolve_and_gen_stack_trace_str(struct bpf_tracer *t,
 					offset > 0 ? ";" : "", k_trace_str);
 	}
 
-	if (offset == 0) {
-		/* 
-		 * The kernel can indicate the invalidity of a stack ID in two
-		 * different ways:
-		 *
-		 * -EFAULT: Stack trace is unavailable
-		 * For example, if the stack trace is only available in user space
-		 * and the kstack_id is invalid, this error code (-EFAULT) is used.
-		 *
-		 * -EEXIST: Hash bucket collision in the stack trace table
-		 *
-		 * If there is a hash table collision for one or both stack IDs, we
-		 * may reach this branch. However, we should not reach this point when
-		 * both stack IDs are set to "invalid" with the error code -EFAULT.
-		 */
-
-		len += strlen(lost_tag);
-		trace_str = alloc_stack_trace_str(len);
-		if (trace_str == NULL) {
-			ebpf_warning("No available memory space.\n");
-			goto error;
-		}
-
-		snprintf(trace_str, len, "%s", lost_tag);
-	}
+	if (offset == 0)
+		memcpy(trace_str, lost_tag, sizeof(lost_tag));
 
 	if (uprobe_str) {
 		clib_mem_free(uprobe_str);
