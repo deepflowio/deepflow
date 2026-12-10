@@ -1127,6 +1127,9 @@ static int register_events_handle(struct reader_forward_info *fwd_info,
 
 	void *data = block_head + 1;
 	memcpy(data, meta, size);
+	block_head->free_ptr = block_head;
+	block_head->is_last = 1;
+	block_head->fn = fn;
 	nr = ring_sp_enqueue_burst(q->r, (void **)&data, 1, NULL);
 	if (nr < 1) {
 		atomic64_add(&q->enqueue_lost, 1);
@@ -1134,10 +1137,6 @@ static int register_events_handle(struct reader_forward_info *fwd_info,
 		ebpf_warning("Add ring(q:%d) failed\n", q_idx);
 		return ETR_NOROOM;
 	}
-
-	block_head->free_ptr = block_head;
-	block_head->is_last = 1;
-	block_head->fn = fn;
 
 	pthread_mutex_lock(&q->mutex);
 	pthread_cond_signal(&q->cond);
@@ -1500,27 +1499,26 @@ static void reader_raw_cb(void *cookie, void *raw, int raw_size)
 		data_buf_ptr += sizeof(*submit_data) + submit_data->cap_len;
 	}
 
-	nr = ring_sp_enqueue_burst
-	    (q->r, (void **)burst_data, buf->events_num, NULL);
-
-	if (nr < buf->events_num) {
-		int lost = buf->events_num - nr;
-		atomic64_add(&q->enqueue_lost, lost);
-		if (lost == buf->events_num) {
-			free(socket_data_buff);
-			return;
-		}
-		int i;
+	/* 单生产者确定入队数量后，消费者只会增加空位。发布前标记尾项。 */
+	nr = clib_min(buf->events_num, ring_free_count(q->r));
+	if (nr > 0) {
 		for (i = nr; i < buf->events_num; i++) {
 			if (burst_data[i]->source == DATA_SOURCE_DPDK)
 				atomic64_inc(&tracer->dropped_pkts);
 		}
-	}
 
-	submit_data = burst_data[nr - 1];
-	submit_data->batch_last_data = true;
-	block_head = (struct mem_block_head *)submit_data - 1;
-	block_head->is_last = 1;
+		submit_data = burst_data[nr - 1];
+		submit_data->batch_last_data = true;
+		block_head = (struct mem_block_head *)submit_data - 1;
+		block_head->is_last = 1;
+		nr = ring_sp_enqueue_bulk(q->r, (void **)burst_data, nr, NULL);
+	}
+	if (nr < buf->events_num)
+		atomic64_add(&q->enqueue_lost, buf->events_num - nr);
+	if (nr == 0) {
+		free(socket_data_buff);
+		return;
+	}
 
 	/*
 	 * 通知工作线程进行dequeue，并进行数据处理。
