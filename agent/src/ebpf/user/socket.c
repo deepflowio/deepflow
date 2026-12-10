@@ -1119,7 +1119,9 @@ static int register_events_handle(struct reader_forward_info *fwd_info,
 
 	q_idx = fwd_info->queue_id;
 	q = &tracer->queues[q_idx];
-	block_head = malloc(sizeof(struct mem_block_head) + size);
+	block_head = clib_mem_alloc_aligned("socket_event",
+					    sizeof(*block_head) + size, 0,
+					    NULL);
 	if (block_head == NULL) {
 		ebpf_warning("block_head alloc memory failed\n");
 		return ETR_NOMEM;
@@ -1133,7 +1135,7 @@ static int register_events_handle(struct reader_forward_info *fwd_info,
 	nr = ring_sp_enqueue_burst(q->r, (void **)&data, 1, NULL);
 	if (nr < 1) {
 		atomic64_add(&q->enqueue_lost, 1);
-		free(block_head);
+		clib_mem_free(block_head);
 		ebpf_warning("Add ring(q:%d) failed\n", q_idx);
 		return ETR_NOROOM;
 	}
@@ -1327,9 +1329,10 @@ static void reader_raw_cb(void *cookie, void *raw, int raw_size)
 	alloc_len += get_additional_memory_size(buf);
 	alloc_len = CACHE_LINE_ROUNDUP(alloc_len);	// 保持cache line对齐
 
-	void *socket_data_buff = malloc(alloc_len);
+	void *socket_data_buff =
+	    clib_mem_alloc_aligned("socket_batch", alloc_len, 0, NULL);
 	if (socket_data_buff == NULL) {
-		ebpf_warning("malloc() error.\n");
+		ebpf_warning("Socket batch allocation failed.\n");
 		atomic64_inc(&q->heap_get_failed);
 		return;
 	}
@@ -1516,7 +1519,7 @@ static void reader_raw_cb(void *cookie, void *raw, int raw_size)
 	if (nr < buf->events_num)
 		atomic64_add(&q->enqueue_lost, buf->events_num - nr);
 	if (nr == 0) {
-		free(socket_data_buff);
+		clib_mem_free(socket_data_buff);
 		return;
 	}
 
