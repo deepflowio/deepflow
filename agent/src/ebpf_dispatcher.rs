@@ -409,6 +409,11 @@ impl OwnedCountable for SyncEbpfCounter {
                 CounterValue::Unsigned(ebpf_counter.proc_cache_oldest_wait_secs),
             ),
             (
+                "clib_mem_in_use_bytes",
+                CounterType::Gauged,
+                CounterValue::Unsigned(ebpf_counter.clib_mem_in_use_bytes),
+            ),
+            (
                 "rx_packets",
                 CounterType::Counted,
                 CounterValue::Unsigned(ebpf_counter.rx_packets as u64),
