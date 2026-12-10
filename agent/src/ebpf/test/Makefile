@@ -33,7 +33,8 @@ else ifeq ($(ARCH), aarch64)
         LDLIBS += ../libtrace.a ./libtrace_utils.a -ljattach -lGoReSym -lbcc_bpf -ldwarf -lelf -lz -lpthread -lbcc -lstdc++ -ldl -lm
 endif
 
-all: $(EXECS) libtrace_utils.a test_udp_peer_socket_id_contracts
+all: $(EXECS) libtrace_utils.a test_udp_peer_socket_id_contracts \
+	test_socket_dispatch_contracts
 
 % : %.c libtrace_utils.a
 	$(call msg,TEST,$@)
@@ -53,9 +54,9 @@ libtrace_utils.a:
 clean:
 	$(Q)rm -rf $(EXECS)
 	
-test_udp_peer_socket_id_contracts:
+test_udp_peer_socket_id_contracts test_socket_dispatch_contracts:
 	$(call msg,TEST,$@)
 	$(Q)if [ -z "$(PYTHON)" ]; then echo "Python 3 or Python 2.7 is required for $@" >&2; exit 127; fi
 	$(Q)$(PYTHON) $@.py
 
-.PHONY: all clean test_udp_peer_socket_id_contracts
+.PHONY: all clean test_udp_peer_socket_id_contracts test_socket_dispatch_contracts
