@@ -17,6 +17,7 @@
 #ifndef DF_USER_SOCKET_H
 #define DF_USER_SOCKET_H
 #include "config.h"
+#include "mem.h"
 
 #ifndef CACHE_LINE_SIZE
 #define CACHE_LINE_SIZE 64
@@ -437,7 +438,7 @@ prefetch_and_process_data(struct bpf_tracer *t, int id, int nb_rx, void **datas_
 		}
 
 		if (block_head->is_last == 1)
-			free(block_head->free_ptr);
+			clib_mem_free(block_head->free_ptr);
 	}
 }
 
