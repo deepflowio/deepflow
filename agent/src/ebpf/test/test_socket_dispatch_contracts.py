@@ -44,6 +44,15 @@ def check_dispatch(source):
     )
 
 
+def check_mem_gauge(source):
+    if not re.search(
+        r'"clib_mem_in_use_bytes",\s*CounterType::Gauged,\s*'
+        r"CounterValue::Unsigned\(ebpf_counter\.clib_mem_in_use_bytes\)",
+        source,
+    ):
+        raise SystemExit("Report clib_mem_in_use_bytes as an unsigned gauge")
+
+
 if __name__ == "__main__":
     root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
     with io.open(os.path.join(root, "user", "socket.c"), encoding="utf-8") as source:
@@ -51,4 +60,6 @@ if __name__ == "__main__":
     with io.open(os.path.join(root, "user", "socket.h"), encoding="utf-8") as source:
         if "clib_mem_free(block_head->free_ptr);" not in source.read():
             raise SystemExit("The consumer must release tracked socket allocations")
-    print("[OK] Socket event dispatch publication and allocation contracts")
+    with io.open(os.path.join(root, "..", "ebpf_dispatcher.rs"), encoding="utf-8") as source:
+        check_mem_gauge(source.read())
+    print("[OK] Socket event dispatch publication, allocation and memory gauge contracts")

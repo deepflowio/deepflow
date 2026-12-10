@@ -3500,7 +3500,13 @@ static void pkts_stats(struct bpf_tracer *t, struct socket_trace_stats *stats)
 struct socket_trace_stats socket_tracer_stats(void)
 {
 	struct socket_trace_stats stats;
+	u64 alloc_b, free_b;
 	memset(&stats, 0, sizeof(stats));
+
+	get_mem_stat(&alloc_b, &free_b);
+	/* 两个计数分别读取，防止并发分配和释放造成无符号下溢。 */
+	if (alloc_b >= free_b)
+		stats.clib_mem_in_use_bytes = alloc_b - free_b;
 
 	struct bpf_tracer *t = find_bpf_tracer(SK_TRACER_NAME);
 	if (t == NULL)
