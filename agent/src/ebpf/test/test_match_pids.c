@@ -23,6 +23,8 @@
 
 #include "../user/bihash_8_8.h"
 extern pids_match_hash_t pids_match_hash;
+extern struct thread_index_array thread_ids;
+extern __thread uword thread_index;
 static int count;
 static int test_pids[] =
     { 0x30, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20 };
@@ -42,6 +44,35 @@ void print_match_pids_hash(void)
 	pids_match_hash_foreach_key_value_pair(h, print_match_pids_kvp_cb,
 					       NULL);
 	print_hash_pids_match(&pids_match_hash);
+}
+
+static void *check_index_reuse(void *arg)
+{
+	bool *passed = arg;
+	const int pid = getpid();
+
+	if (set_feature_pids(FEATURE_PROFILE_ONCPU, &pid, 1) != 0)
+		return NULL;
+
+	uword index = thread_index;
+	*passed = set_feature_pids(FEATURE_PROFILE_ONCPU, &pid, 1) == 0 &&
+	    thread_index == index && vec_len(thread_ids.entries) == 2;
+	return NULL;
+}
+
+static bool test_thread_index_reuse(void)
+{
+	const int pid = getpid();
+	pthread_t worker;
+	bool passed = false;
+
+	if (pthread_mutex_init(&thread_ids.lock, NULL) != 0)
+		return false;
+	if (set_feature_pids(FEATURE_PROFILE_ONCPU, &pid, 1) != 0)
+		return false;
+	if (pthread_create(&worker, NULL, check_index_reuse, &passed) != 0)
+		return false;
+	return pthread_join(worker, NULL) == 0 && passed;
 }
 
 int main(void)
@@ -87,6 +118,10 @@ int main(void)
 	matched = is_pid_match(FEATURE_UPROBE_GOLANG, 1);
 	printf("  FEATURE_UPROBE_GOLANG, PID 1, matched: %d\n", matched);
 	if (count == 10 && result && !matched) {
+		if (!test_thread_index_reuse()) {
+			fprintf(stderr, "Thread index reuse test failed.\n");
+			return -1;
+		}
 		printf("  TEST success.\n");
 		return 0;
 	}
