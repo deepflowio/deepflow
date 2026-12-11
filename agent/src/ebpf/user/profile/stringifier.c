@@ -664,24 +664,22 @@ static char *folded_stack_trace_string(struct bpf_tracer *t,
 
 	kv.key = (u64) stack_id;
 	kv.value = pointer_to_uword(str);
-	/* memoized stack trace string. Because the stack-ids
-	   are not stable across profiler iterations. */
+
+	/* 每轮结束时只遍历向量清理缓存，先登记再插入哈希表。 */
+	struct stack_str_hash_ext_data *ext = h->private;
+	int ret = VEC_OK;
+	vec_add1(ext->stack_str_kvps, kv, ret);
+	if (ret != VEC_OK) {
+		ebpf_warning("vec add failed\n");
+		clib_mem_free(str);
+		return NULL;
+	}
+
 	if (stack_str_hash_add_del(h, &kv, 1 /* is_add */ )) {
 		ebpf_warning("stack_str_hash_add_del() failed.\n");
-		clib_mem_free((void *)str);
-		str = NULL;
-	} else {
-		/*
-		 * The new key-value pair has been successfully added.
-		 * At the same time, add it to the additional data fo
-		 * quick reference and easy access.
-		 */
-		int ret = VEC_OK;
-		struct stack_str_hash_ext_data *ext = h->private;
-		vec_add1(ext->stack_str_kvps, kv, ret);
-		if (ret != VEC_OK) {
-			ebpf_warning("vec add failed\n");
-		}
+		vec_set_len(ext->stack_str_kvps, vec_len(ext->stack_str_kvps) - 1);
+		clib_mem_free(str);
+		return NULL;
 	}
 
 	return str;
