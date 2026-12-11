@@ -1347,6 +1347,7 @@ int create_ipc_socket(const char *path)
 		ebpf_warning(JAVA_LOG_TAG
 			     "Bind unix socket failed with '%s(%d)'\n",
 			     strerror(errno), errno);
+		close(sock);
 		return -1;
 	}
 	if (listen(sock, 1) < 0) {
@@ -1354,6 +1355,7 @@ int create_ipc_socket(const char *path)
 			     "Listen on unix socket failed with '%s(%d)'\n",
 			     strerror(errno), errno);
 		unlink(path);
+		close(sock);
 		return -1;
 	}
 
