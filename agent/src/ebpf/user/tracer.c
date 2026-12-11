@@ -2220,11 +2220,15 @@ int set_feature_pids(int feature, const int *match_pids, int num)
 	pthread_t tid = pthread_self();
 	struct thread_index_entry *v;
 	bool found = false;
+	pthread_mutex_lock(&thread_ids.lock);
 	vec_foreach(v, thread_ids.entries) {
-		if (v->thread == tid)
+		if (v->thread == tid) {
+			thread_index = v->index;
 			found = true;
-		break;
+			break;
+		}
 	}
+	pthread_mutex_unlock(&thread_ids.lock);
 
 	if (!found) {
 		u64 idx = AO_ADD_F(&thread_index_max, 1);
