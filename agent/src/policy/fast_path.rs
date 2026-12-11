@@ -17,13 +17,14 @@
 use std::cmp::max;
 use std::net::IpAddr;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc, RwLock,
 };
 
 use ipnet::{IpNet, Ipv4Net};
 use log::warn;
 use lru::LruCache;
+use public::counter::{Counter, CounterType, CounterValue, RefCountable};
 
 use crate::common::endpoint::{EndpointData, EndpointStore};
 use crate::common::lookup_key::LookupKey;
@@ -95,6 +96,69 @@ fn interest_table_map(interest_table: &Vec<PortRange>, key: &mut LookupKey) {
 
 type TableLruCache = LruCache<u128, PolicyTableItem>;
 
+// 统计所有 FastPathMap 的 policy_table 实际存储条目数。
+// LRU 表由抓包线程独占修改，不能在采集线程直接遍历，因此在读写表时同步维护原子计数。
+#[derive(Default)]
+pub struct FastPathCounter {
+    policy_table_entries: AtomicUsize,
+    ebpf_table_entries: AtomicUsize,
+    otel_table_entries: AtomicUsize,
+}
+
+impl FastPathCounter {
+    #[inline]
+    fn add_policy_entries(&self, n: usize) {
+        self.policy_table_entries.fetch_add(n, Ordering::Relaxed);
+    }
+
+    #[inline]
+    fn sub_policy_entries(&self, n: usize) {
+        self.policy_table_entries.fetch_sub(n, Ordering::Relaxed);
+    }
+
+    #[inline]
+    fn add_ebpf_entries(&self, n: usize) {
+        self.ebpf_table_entries.fetch_add(n, Ordering::Relaxed);
+    }
+
+    #[inline]
+    fn sub_ebpf_entries(&self, n: usize) {
+        self.ebpf_table_entries.fetch_sub(n, Ordering::Relaxed);
+    }
+
+    #[inline]
+    fn add_otel_entries(&self, n: usize) {
+        self.otel_table_entries.fetch_add(n, Ordering::Relaxed);
+    }
+
+    #[inline]
+    fn sub_otel_entries(&self, n: usize) {
+        self.otel_table_entries.fetch_sub(n, Ordering::Relaxed);
+    }
+}
+
+impl RefCountable for FastPathCounter {
+    fn get_counters(&self) -> Vec<Counter> {
+        vec![
+            (
+                "cbpf_table_entries",
+                CounterType::Gauged,
+                CounterValue::Unsigned(self.policy_table_entries.load(Ordering::Relaxed) as u64),
+            ),
+            (
+                "ebpf_table_entries",
+                CounterType::Gauged,
+                CounterValue::Unsigned(self.ebpf_table_entries.load(Ordering::Relaxed) as u64),
+            ),
+            (
+                "otel_table_entries",
+                CounterType::Gauged,
+                CounterValue::Unsigned(self.otel_table_entries.load(Ordering::Relaxed) as u64),
+            ),
+        ]
+    }
+}
+
 #[derive(Clone, Debug)]
 struct PolicyTableItem {
     store: EndpointStore,
@@ -105,15 +169,22 @@ struct FastPathMap {
     interest_table: Vec<PortRange>,
     netmask_table: Vec<u32>,
     policy_table: TableLruCache,
+    counter: Arc<FastPathCounter>,
 }
 
 impl FastPathMap {
     #[inline]
-    fn new(interest_table: Vec<PortRange>, netmask_table: Vec<u32>, map_size: usize) -> Self {
+    fn new(
+        interest_table: Vec<PortRange>,
+        netmask_table: Vec<u32>,
+        map_size: usize,
+        counter: Arc<FastPathCounter>,
+    ) -> Self {
         FastPathMap {
             interest_table,
             netmask_table,
             policy_table: LruCache::new(map_size.try_into().unwrap()),
+            counter,
         }
     }
 
@@ -121,6 +192,7 @@ impl FastPathMap {
     fn clear(&mut self, interest_table: Vec<PortRange>, netmask_table: Vec<u32>) {
         self.interest_table = interest_table;
         self.netmask_table = netmask_table;
+        self.counter.sub_policy_entries(self.policy_table.len());
         self.policy_table.clear();
     }
 
@@ -137,6 +209,7 @@ impl FastPathMap {
         let (key_0, key_1) = generate_map_key(&self.netmask_table, packet);
         let proto = u8::from(packet.proto) as usize;
         let key = (key_0 as u128) << 64 | key_1 as u128;
+        let counter = &self.counter;
         let table = &mut self.policy_table;
 
         let mut forward = PolicyData::default();
@@ -168,7 +241,9 @@ impl FastPathMap {
                 packet.l3_end_1,
             );
             item.protocol_table[proto] = Some(forward_policy.clone());
+            let old_len = table.len();
             table.put(key, item);
+            counter.add_policy_entries(table.len() - old_len);
 
             (forward_policy, forward_endpoints)
         };
@@ -198,7 +273,9 @@ impl FastPathMap {
             };
 
             item.protocol_table[proto] = Some(Arc::new(backward.clone()));
+            let old_len = table.len();
             table.put(key, item);
+            counter.add_policy_entries(table.len() - old_len);
         }
         return (forward_policy, forward_endpoints);
     }
@@ -250,6 +327,8 @@ pub struct FastPath {
     map_size: usize,
     cbpf_queue_count: usize,
     ebpf_queue_count: usize,
+
+    counter: Arc<FastPathCounter>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -262,6 +341,10 @@ const FLUSH_FLAGS: AtomicBool = AtomicBool::new(false);
 const ARRAY_REPEAT_NONE: Option<(std::vec::Vec<PortRange>, std::vec::Vec<u32>)> = None;
 
 impl FastPath {
+    pub fn policy_table_counter(&self) -> Arc<FastPathCounter> {
+        self.counter.clone()
+    }
+
     // 策略相关等内容更新后必须执行该函数以清空策略表
     pub fn flush(&mut self) {
         self.generate_mask_table();
@@ -455,6 +538,7 @@ impl FastPath {
                     self.interest_table.read().unwrap().clone(),
                     self.netmask_table.read().unwrap().clone(),
                     self.map_size,
+                    self.counter.clone(),
                 ));
             return true;
         }
@@ -493,6 +577,7 @@ impl FastPath {
         match table_type {
             EndpointTableType::Ebpf => {
                 if self.ebpf_table_flush_flag[index].swap(false, Ordering::Relaxed) {
+                    self.counter.sub_ebpf_entries(self.ebpf_table[index].len());
                     self.ebpf_table[index].clear();
 
                     true
@@ -502,7 +587,9 @@ impl FastPath {
             }
             EndpointTableType::Otel => {
                 if self.otel_table_flush_flag.swap(false, Ordering::Relaxed) {
-                    self.otel_table.write().unwrap().clear();
+                    let mut table = self.otel_table.write().unwrap();
+                    self.counter.sub_otel_entries(table.len());
+                    table.clear();
 
                     true
                 } else {
@@ -540,22 +627,27 @@ impl FastPath {
         );
         let key = (key_0 as u128) << 64 | key_1 as u128;
         let endpoints = Arc::new(endpoints);
+        let counter = &self.counter;
         match table_type {
             EndpointTableType::Ebpf => {
                 let table = &mut self.ebpf_table[index];
+                let old_len = table.len();
                 table.put(key, endpoints.clone());
 
                 // NOTE: key_0 and key_1 cannot be the same.
                 let key = (key_1 as u128) << 64 | key_0 as u128;
                 table.put(key, Arc::new(endpoints.reversed()));
+                counter.add_ebpf_entries(table.len() - old_len);
             }
             EndpointTableType::Otel => {
                 let mut table = self.otel_table.write().unwrap();
+                let old_len = table.len();
                 table.put(key, endpoints.clone());
 
                 // NOTE: key_0 and key_1 cannot be the same.
                 let key = (key_1 as u128) << 64 | key_0 as u128;
                 table.put(key, Arc::new(endpoints.reversed()));
+                counter.add_otel_entries(table.len() - old_len);
             }
         }
 
@@ -659,6 +751,7 @@ impl FastPath {
                 }
                 table
             },
+            counter: Arc::new(FastPathCounter::default()),
             ebpf_table: {
                 let mut table = Vec::new();
                 for _i in 0..ebpf_queue_count {
