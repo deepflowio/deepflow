@@ -41,6 +41,28 @@
  */
 #define PROC_CACHE_RECLAIM_MAX_ENTRIES 1024U
 
+/* Rust HotSpot JIT symbolizer 的 C ABI 不透明句柄。 */
+struct hotspot_pc_symbolizer_t;
+struct bcc_symbol;
+struct bcc_symbol_option;
+
+/* JVM implementation detected from the process's loaded VM libraries. */
+typedef uint32_t java_target_jvm_kind_t;
+
+enum java_target_jvm_kind_value {
+	JAVA_TARGET_JVM_UNKNOWN = 0,
+	JAVA_TARGET_JVM_HOTSPOT = 1,
+	JAVA_TARGET_JVM_OPENJ9 = 2,
+};
+
+/* Creation state for one independently lazy process-local symbolizer. */
+enum local_symbolizer_create_state {
+	LOCAL_SYMBOLIZER_UNTRIED = 0,
+	LOCAL_SYMBOLIZER_CREATING,
+	LOCAL_SYMBOLIZER_READY,
+	LOCAL_SYMBOLIZER_FAILED,
+};
+
 /*
  * symbol_caches_hash_t maps from pid to BCC symbol cache.
  */
@@ -131,6 +153,12 @@ struct symbolizer_proc_info {
 	bool verified;
 	/* To mark whether it is a Java process? */
 	bool is_java;
+	/* HotSpot/OpenJ9 distinction; valid when is_java is true. */
+	java_target_jvm_kind_t jvm_kind;
+	/* Whether at least one complete /proc/<pid>/maps scan succeeded. */
+	bool jvm_kind_scan_succeeded;
+	/* Number of delayed complete scans that still found no JVM library. */
+	u8 jvm_kind_unknown_scan_retries;
 	/* Determine if the Java symbol file generation has been added to tasks list. */
 	bool add_task_list;
 	/* Have a new perf map file ? */
@@ -144,6 +172,8 @@ struct symbolizer_proc_info {
 	bool unknown_syms_found;
 	/* Is it necessary to create a new Java symbol collector? */
 	bool need_new_symbol_collector;
+	/* Earliest wall-clock second for retrying a failed or UNKNOWN JVM scan. */
+	u64 jvm_kind_scan_retry_after;
 	/* Expiration time (in seconds) for updating the Java symbol table */
 	u64 update_syms_table_time;
 	/* process name */
@@ -161,10 +191,15 @@ struct symbolizer_proc_info {
 	u64 is_exit;
 	/* Protect symbolizer_proc_info from concurrent access by multiple threads. */
 	u32 lock;
-	/* Serializes use, replacement, and teardown of syms_cache. */
+	/* Serializes use, replacement, and teardown of both symbolizers. */
 	pthread_mutex_t mutex;
-	/* Recording symbol resolution cache. */
+	/* BCC cache for ELF/SO/native symbol resolution. */
 	volatile uword syms_cache;
+	/* Rust reader for HotSpot JIT/CodeCache symbol resolution. */
+	struct hotspot_pc_symbolizer_t *hotspot_symbolizer;
+	/* The two slow constructors are gated independently under p->lock. */
+	enum local_symbolizer_create_state native_symcache_create_state;
+	enum local_symbolizer_create_state hotspot_symbolizer_create_state;
 	/* Used to look up mount information from the mount cache. */
 	u64 mntns_id;
 	/* Link used only by the proc-events deferred-reclamation list. */
@@ -201,11 +236,35 @@ static inline void *symbolizer_proc_symcache_exchange(
 					   __ATOMIC_ACQ_REL);
 }
 
-#define PROC_USE_INC_REASON(P, REASON)        \
-	do {                                   \
-		AO_INC(&(P)->use);               \
-		__atomic_store_n(&(P)->use_reason, \
-				 (REASON), __ATOMIC_RELEASE); \
+static inline struct hotspot_pc_symbolizer_t *
+symbolizer_proc_hotspot_load(struct symbolizer_proc_info *p)
+{
+	return __atomic_load_n(&p->hotspot_symbolizer, __ATOMIC_ACQUIRE);
+}
+
+static inline void symbolizer_proc_hotspot_store(
+	struct symbolizer_proc_info *p,
+	struct hotspot_pc_symbolizer_t *symbolizer)
+{
+	__atomic_store_n(&p->hotspot_symbolizer, symbolizer, __ATOMIC_RELEASE);
+}
+
+static inline struct hotspot_pc_symbolizer_t *
+symbolizer_proc_hotspot_exchange(
+	struct symbolizer_proc_info *p,
+	struct hotspot_pc_symbolizer_t *symbolizer)
+{
+	return __atomic_exchange_n(&p->hotspot_symbolizer, symbolizer,
+				   __ATOMIC_ACQ_REL);
+}
+
+#define PROC_USE_SET_REASON(P, REASON) \
+	__atomic_store_n(&(P)->use_reason, (REASON), __ATOMIC_RELEASE)
+
+#define PROC_USE_INC_REASON(P, REASON) \
+	do { \
+		AO_INC(&(P)->use); \
+		PROC_USE_SET_REASON((P), (REASON)); \
 	} while (0)
 
 #define PROC_USE_GET_REASON(P) \
@@ -284,9 +343,18 @@ u64 get_proc_exec_event_count(void);
 u64 get_proc_exit_event_count(void);
 void clear_proc_exec_event_count(void);
 void clear_proc_exit_event_count(void);
+/* 设置和读取无 Agent HotSpot JIT 符号化冷启动开关。 */
+void set_java_hotspot_symbolizer_enabled(bool enabled);
+bool java_hotspot_symbolizer_enabled(void);
 #ifndef AARCH64_MUSL
 int creat_ksyms_cache(void);
 void *get_symbol_cache(pid_t pid, bool new_cache);
+/* BCC helpers that exclude the synthetic perf-map module for HotSpot native PCs. */
+void *bcc_native_symcache_new(int pid, struct bcc_symbol_option *option);
+int bcc_native_symcache_resolve(void *resolver, uint64_t address,
+				struct bcc_symbol *symbol, bool demangle);
+struct hotspot_pc_symbolizer_t *
+get_hotspot_symbolizer(struct symbolizer_proc_info *p, bool create);
 void release_symbol_caches(void);
 u64 get_pid_stime(pid_t pid);
 void set_java_syms_fetch_delay(int delay_secs);

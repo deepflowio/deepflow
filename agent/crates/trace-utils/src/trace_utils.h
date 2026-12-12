@@ -21,6 +21,10 @@
 
 #include <stdint.h>
 
+#define HOTSPOT_SOURCE_FILE_CAPACITY 256
+
+#define HOTSPOT_SYMBOL_NAME_CAPACITY 512
+
 #define UNWIND_ENTRIES_PER_SHARD 65535
 
 #define UNWIND_SHARDS_PER_PROCESS 256
@@ -42,9 +46,37 @@ enum RegType {
 };
 typedef uint8_t RegType;
 
+/** Result status returned by hotspot_symbolize_pc(). */
+enum hotspot_symbolize_status_t {
+    HOTSPOT_SYMBOLIZE_STATUS_SUCCESS = 0,
+    HOTSPOT_SYMBOLIZE_STATUS_INVALID_ARGUMENT = -1,
+    HOTSPOT_SYMBOLIZE_STATUS_TARGET_UNAVAILABLE = -2,
+    HOTSPOT_SYMBOLIZE_STATUS_UNSUPPORTED_JVM = -3,
+    HOTSPOT_SYMBOLIZE_STATUS_PC_OUTSIDE_CODE_CACHE = -4,
+    HOTSPOT_SYMBOLIZE_STATUS_CODE_BLOB_NOT_FOUND = -5,
+    HOTSPOT_SYMBOLIZE_STATUS_JIT_DATA_CHANGED = -6,
+    HOTSPOT_SYMBOLIZE_STATUS_BUFFER_TOO_SMALL = -7,
+    HOTSPOT_SYMBOLIZE_STATUS_INTERNAL_ERROR = -8,
+};
+typedef int32_t hotspot_symbolize_status_t;
+
+typedef struct hotspot_pc_symbolizer_t hotspot_pc_symbolizer_t;
+
 typedef struct python_unwind_table_t python_unwind_table_t;
 
 typedef struct unwind_table_t unwind_table_t;
+
+/**
+ * One logical Java/JVM frame produced from a physical HotSpot PC.
+ *
+ * Inlined frames are returned from innermost to outermost.
+ */
+typedef struct {
+    uint8_t function_name[HOTSPOT_SYMBOL_NAME_CAPACITY];
+    uint8_t source_file[HOTSPOT_SOURCE_FILE_CAPACITY];
+    uint32_t source_line;
+    uint32_t bytecode_index;
+} hotspot_symbol_frame_t;
 
 typedef struct {
     uint32_t id;
@@ -150,6 +182,40 @@ typedef struct {
 } python_offsets_t;
 
 bool frame_pointer_heuristic_check(uint32_t pid);
+
+/** Creates a symbolizer for pid. Returns NULL on failure. */
+hotspot_pc_symbolizer_t *hotspot_pc_symbolizer_create(uint32_t pid);
+
+/** Destroys a symbolizer. Passing NULL is allowed. */
+void hotspot_pc_symbolizer_destroy(hotspot_pc_symbolizer_t *symbolizer);
+
+/**
+ * Returns whether pc is inside one of the CodeHeap reservations captured
+ * when the symbolizer was created.
+ *
+ * This is a lock-free, allocation-free range test. It neither reads target
+ * process memory nor claims that a live CodeBlob currently covers the PC.
+ */
+bool hotspot_pc_is_in_code_cache(const hotspot_pc_symbolizer_t *symbolizer,
+                                 uint64_t pc);
+
+/**
+ * Copies the last error into buffer and returns the required size including NUL.
+ * A NULL buffer with zero capacity is allowed.
+ */
+uint32_t hotspot_pc_symbolizer_last_error(const hotspot_pc_symbolizer_t *symbolizer,
+                                          char *buffer,
+                                          uint32_t capacity);
+
+/**
+ * Resolves one PC. frame_count receives the required frame count after decoding.
+ * Pass frames=NULL and capacity=0 to query the required capacity.
+ */
+hotspot_symbolize_status_t hotspot_symbolize_pc(hotspot_pc_symbolizer_t *symbolizer,
+                                                uint64_t pc,
+                                                hotspot_symbol_frame_t *frames,
+                                                uint32_t capacity,
+                                                uint32_t *frame_count);
 
 bool is_python_process(uint32_t pid);
 

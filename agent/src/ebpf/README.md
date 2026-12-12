@@ -8,6 +8,10 @@ Currently support `x86_64` and `arm64` architectures.
 
 [Kernel version and feature support](https://github.com/deepflowio/docs/blob/main/docs/zh/02-ce-install/01-overview.md#%E8%BF%90%E8%A1%8C%E6%9D%83%E9%99%90%E5%8F%8A%E5%86%85%E6%A0%B8%E8%A6%81%E6%B1%82)
 
+# Java On-CPU Symbolization
+
+- [进程外 HotSpot JIT 符号化用户手册](docs/agentless-hotspot-jit-symbolization-user-guide.md)
+
 # Protocol Tracing
 
 Deepflow-agent deploys eBPF probes (kprobe/traceponit) on Linux syscalls. When application makes network-related syscalls, deepflow-agent's eBPF probes snoop the data.

@@ -51,6 +51,7 @@
 #include "bddisasm/disasmtypes.h"
 #endif
 #include "libGoReSym.h"
+#include "trace_utils.h"
 #include "profile/perf_profiler.h"
 #include "profile/java/jvm_symbol_collect.h"
 #include "profile/java/collect_symbol_files.h"
@@ -90,12 +91,395 @@ static struct ring *proc_event_ring;
  */
 static volatile u64 java_syms_fetch_delay;	// In seconds.
 
+/*
+ * inputs.proc.symbol_table.java.hotspot_symbolizer_enabled 的冷启动副本。
+ *
+ * false 保留 unknown_syms_found -> Java agent/perf-map -> BCC cache 的原路径；
+ * true 切换到读取目标 JVM CodeCache 的进程外 HotSpot JIT 符号化路径。
+ */
+static bool g_java_hotspot_symbolizer_enabled;
+
 static struct bcc_symbol_option lazy_opt = {
 	.use_debug_file = false,
 	.check_debug_file_crc = false,
 	.lazy_symbolize = true,
 	.use_symbol_type = ((1 << STT_FUNC) | (1 << STT_GNU_IFUNC)),
 };
+
+#ifndef AARCH64_MUSL
+#define JAVA_TARGET_JVM_SCAN_RETRY_SECS 30ULL
+#define JAVA_TARGET_JVM_UNKNOWN_SCAN_MAX_RETRIES 3U
+
+static void destroy_proc_symcache(void *resolver, int pid);
+
+/*
+ * BCC has no public option that disables its synthetic perf-map module. The
+ * final Agent link wraps bcc_is_valid_perf_map(); this thread-local scope makes
+ * only the HotSpot native resolver reject that module. Other processes and the
+ * legacy Java Agent/perf-map path keep BCC's original behavior.
+ *
+ * __real_bcc_is_valid_perf_map is weak so libtrace.a can still be linked by
+ * small C tests that do not enable --wrap. Production and the profiler sample
+ * both enable the linker wrap before using the native-only helpers below.
+ */
+static __thread unsigned int bcc_perf_map_filter_depth;
+
+extern bool __real_bcc_is_valid_perf_map(const char *path)
+	__attribute__((weak));
+
+bool __wrap_bcc_is_valid_perf_map(const char *path)
+{
+	const char *suffix;
+
+	if (bcc_perf_map_filter_depth != 0)
+		return false;
+	if (__real_bcc_is_valid_perf_map != NULL)
+		return __real_bcc_is_valid_perf_map(path);
+
+	/* Preserve BCC 0.15 semantics if archive extraction leaves __real weak. */
+	if (path == NULL)
+		return false;
+	suffix = strstr(path, ".map");
+	return suffix != NULL && suffix[sizeof(".map") - 1] == '\0' &&
+		access(path, R_OK) == 0;
+}
+
+static inline void bcc_perf_map_filter_enter(void)
+{
+	bcc_perf_map_filter_depth++;
+}
+
+static inline void bcc_perf_map_filter_leave(void)
+{
+	ASSERT(bcc_perf_map_filter_depth != 0);
+	bcc_perf_map_filter_depth--;
+}
+
+void *bcc_native_symcache_new(int pid, struct bcc_symbol_option *option)
+{
+	void *resolver;
+
+	bcc_perf_map_filter_enter();
+	resolver = bcc_symcache_new(pid, option);
+	bcc_perf_map_filter_leave();
+	return resolver;
+}
+
+int bcc_native_symcache_resolve(void *resolver, uint64_t address,
+				struct bcc_symbol *symbol, bool demangle)
+{
+	int result;
+
+	bcc_perf_map_filter_enter();
+	if (demangle)
+		result = bcc_symcache_resolve(resolver, address, symbol);
+	else
+		result = bcc_symcache_resolve_no_demangle(
+			resolver, address, symbol);
+	bcc_perf_map_filter_leave();
+	return result;
+}
+
+/*
+ * Process names are mutable and OpenJ9 may also expose a libjvm-compatible
+ * library, so classify the JVM from its loaded VM libraries and give OpenJ9
+ * precedence over HotSpot.
+ */
+static java_target_jvm_kind_t detect_java_target_jvm(pid_t pid,
+					      bool *maps_scan_succeeded)
+{
+	char maps_path[64];
+	char line[PATH_MAX + 128];
+	bool hotspot_found = false;
+	FILE *maps;
+
+	*maps_scan_succeeded = false;
+	if (pid <= 0)
+		return JAVA_TARGET_JVM_UNKNOWN;
+	if (snprintf(maps_path, sizeof(maps_path), "/proc/%d/maps", pid) >=
+	    (int)sizeof(maps_path))
+		return JAVA_TARGET_JVM_UNKNOWN;
+	maps = fopen(maps_path, "r");
+	if (maps == NULL)
+		return JAVA_TARGET_JVM_UNKNOWN;
+
+	while (fgets(line, sizeof(line), maps) != NULL) {
+		if (strstr(line, "/libj9vm") != NULL ||
+		    strstr(line, "/libopenj9") != NULL) {
+			*maps_scan_succeeded = true;
+			fclose(maps);
+			return JAVA_TARGET_JVM_OPENJ9;
+		}
+		if (strstr(line, "/libjvm.so") != NULL)
+			hotspot_found = true;
+	}
+	if (ferror(maps)) {
+		fclose(maps);
+		return JAVA_TARGET_JVM_UNKNOWN;
+	}
+	*maps_scan_succeeded = true;
+	fclose(maps);
+	return hotspot_found ? JAVA_TARGET_JVM_HOTSPOT :
+		JAVA_TARGET_JVM_UNKNOWN;
+}
+
+/*
+ * Record one complete maps classification. UNKNOWN is provisional for three
+ * delayed retries (90 seconds with continuous samples), then becomes terminal
+ * so ordinary non-Java processes are not rescanned forever. The caller holds
+ * p->mutex and, for a published object, p->lock.
+ */
+static u64 java_target_jvm_success_retry_after(
+	struct symbolizer_proc_info *p,
+	java_target_jvm_kind_t previous_jvm_kind,
+	bool previous_scan_succeeded,
+	java_target_jvm_kind_t jvm_kind)
+{
+	if (jvm_kind != JAVA_TARGET_JVM_UNKNOWN) {
+		p->jvm_kind_unknown_scan_retries = 0;
+		return 0;
+	}
+
+	if (previous_jvm_kind != JAVA_TARGET_JVM_UNKNOWN)
+		p->jvm_kind_unknown_scan_retries = 0;
+	else if (previous_scan_succeeded &&
+		 p->jvm_kind_unknown_scan_retries <
+		 JAVA_TARGET_JVM_UNKNOWN_SCAN_MAX_RETRIES)
+		p->jvm_kind_unknown_scan_retries++;
+
+	if (p->jvm_kind_unknown_scan_retries >=
+	    JAVA_TARGET_JVM_UNKNOWN_SCAN_MAX_RETRIES)
+		return 0;
+	return current_sys_time_secs() + JAVA_TARGET_JVM_SCAN_RETRY_SECS;
+}
+
+/*
+ * UNKNOWN uses the ordinary BCC cache while a JVM library may still be
+ * loading. Once any JVM is confirmed, that cache must not be reused: a
+ * HotSpot resolver may already contain BCC's synthetic perf-map module, while
+ * an OpenJ9 resolver created before its perf-map existed would suppress the
+ * legacy Java collector's initial cache-miss scheduling.
+ *
+ * The caller holds p->mutex and, after the object is published, p->lock.
+ * Returning the detached resolver lets the caller destroy it after the mutex
+ * handoff while p->lock still prevents a replacement from being created
+ * concurrently. Only the HotSpot path needs its independent constructor
+ * states rearmed.
+ */
+static void *prepare_java_target_transition_locked(
+	struct symbolizer_proc_info *p,
+	java_target_jvm_kind_t previous_jvm_kind,
+	java_target_jvm_kind_t jvm_kind)
+{
+	void *resolver;
+
+	if (jvm_kind == JAVA_TARGET_JVM_UNKNOWN ||
+	    previous_jvm_kind == jvm_kind)
+		return NULL;
+
+	resolver = symbolizer_proc_symcache_exchange(p, NULL);
+	if (jvm_kind != JAVA_TARGET_JVM_HOTSPOT)
+		return resolver;
+
+	p->native_symcache_create_state = LOCAL_SYMBOLIZER_UNTRIED;
+	if (symbolizer_proc_hotspot_load(p) == NULL &&
+	    __atomic_load_n(&p->hotspot_symbolizer_create_state,
+			    __ATOMIC_RELAXED) == LOCAL_SYMBOLIZER_FAILED)
+		__atomic_store_n(&p->hotspot_symbolizer_create_state,
+				 LOCAL_SYMBOLIZER_UNTRIED, __ATOMIC_RELEASE);
+	return resolver;
+}
+
+static bool classify_java_process(struct symbolizer_proc_info *p)
+{
+	java_target_jvm_kind_t jvm_kind;
+	java_target_jvm_kind_t previous_jvm_kind;
+	bool maps_scan_succeeded;
+	bool previous_scan_succeeded;
+	void *detached_resolver = NULL;
+	u64 retry_after;
+
+	/* Preserve the v6.6 default path exactly: it used only comm == "java" and
+	 * did not scan every process's maps or attach to custom JVM launchers. */
+	if (!java_hotspot_symbolizer_enabled()) {
+		pthread_mutex_lock(&p->mutex);
+		p->jvm_kind = JAVA_TARGET_JVM_UNKNOWN;
+		p->jvm_kind_unknown_scan_retries = 0;
+		__atomic_store_n(&p->jvm_kind_scan_retry_after, 0,
+				 __ATOMIC_RELEASE);
+		__atomic_store_n(&p->jvm_kind_scan_succeeded, false,
+				 __ATOMIC_RELEASE);
+		p->is_java = strcmp(p->comm, "java") == 0;
+		pthread_mutex_unlock(&p->mutex);
+		return true;
+	}
+
+	jvm_kind = detect_java_target_jvm(p->pid, &maps_scan_succeeded);
+	/* Readers resolve through p->mutex, while callers serialize classification
+	 * with p->lock once the object is published. Preserve that global order. */
+	pthread_mutex_lock(&p->mutex);
+	previous_jvm_kind = p->jvm_kind;
+	previous_scan_succeeded = __atomic_load_n(
+		&p->jvm_kind_scan_succeeded, __ATOMIC_RELAXED);
+	if (maps_scan_succeeded) {
+		p->jvm_kind = jvm_kind;
+		retry_after = java_target_jvm_success_retry_after(
+			p, previous_jvm_kind, previous_scan_succeeded, jvm_kind);
+		detached_resolver = prepare_java_target_transition_locked(
+			p, previous_jvm_kind, jvm_kind);
+	} else {
+		/* Keep the last complete classification across a transient read error. */
+		retry_after = current_sys_time_secs() +
+			JAVA_TARGET_JVM_SCAN_RETRY_SECS;
+	}
+	/* In opt-in mode UNKNOWN must use the ordinary native path. Otherwise a
+	 * Java-named process observed before libjvm is mapped would still trigger
+	 * the legacy attach/perf-map pipeline while the delayed scan is pending. */
+	p->is_java = p->jvm_kind != JAVA_TARGET_JVM_UNKNOWN;
+	__atomic_store_n(&p->jvm_kind_scan_retry_after, retry_after,
+			 __ATOMIC_RELEASE);
+	__atomic_store_n(&p->jvm_kind_scan_succeeded,
+			 maps_scan_succeeded || previous_scan_succeeded,
+			 __ATOMIC_RELEASE);
+	pthread_mutex_unlock(&p->mutex);
+	destroy_proc_symcache(detached_resolver, (int)p->pid);
+	return maps_scan_succeeded;
+}
+
+/*
+ * Retry failed and successful-but-UNKNOWN classifications with a bounded delay
+ * instead of either falling through after an unreadable maps file or reopening
+ * maps once for every sampled physical frame.
+ */
+static bool refresh_java_target_jvm_kind(struct symbolizer_proc_info *p)
+{
+	java_target_jvm_kind_t jvm_kind;
+	bool maps_scan_succeeded;
+	bool previous_scan_succeeded;
+	bool scan_succeeded;
+	void *detached_resolver = NULL;
+	u64 expected_stime;
+	u64 observed_stime;
+	u64 retry_after;
+	u64 now;
+	pid_t pid;
+
+	/* A successful UNKNOWN scan is usable for the ordinary native path, but it
+	 * remains eligible for a delayed rescan. Failed scans keep both symbol paths
+	 * gated until a complete maps read succeeds. */
+	scan_succeeded = __atomic_load_n(&p->jvm_kind_scan_succeeded,
+					 __ATOMIC_ACQUIRE);
+	retry_after = __atomic_load_n(&p->jvm_kind_scan_retry_after,
+				      __ATOMIC_ACQUIRE);
+	now = current_sys_time_secs();
+	if (scan_succeeded && retry_after == 0)
+		return true;
+	if (retry_after == UINT64_MAX ||
+	    (retry_after != 0 && now < retry_after))
+		return scan_succeeded;
+
+	/* Retry any sampled process so a custom launcher can still be recognized.
+	 * The timestamp below keeps a persistent permission failure off the fopen
+	 * hot path. */
+	symbolizer_proc_lock(p);
+	if (symbolizer_proc_is_exit(p)) {
+		symbolizer_proc_unlock(p);
+		return false;
+	}
+	/* The fast-path observation may be stale by the time this lock is acquired.
+	 * Recheck both fields so a waiter cannot start a redundant scan after another
+	 * reader has already completed one. */
+	scan_succeeded = __atomic_load_n(&p->jvm_kind_scan_succeeded,
+					 __ATOMIC_RELAXED);
+	retry_after = __atomic_load_n(&p->jvm_kind_scan_retry_after,
+				      __ATOMIC_RELAXED);
+	now = current_sys_time_secs();
+	if (scan_succeeded && retry_after == 0) {
+		symbolizer_proc_unlock(p);
+		return true;
+	}
+	if (retry_after == UINT64_MAX ||
+	    (retry_after != 0 && now < retry_after)) {
+		symbolizer_proc_unlock(p);
+		return scan_succeeded;
+	}
+	/* UINT64_MAX also prevents concurrent readers from starting the same slow
+	 * scan. A completed failure below replaces it with a bounded retry time. */
+	__atomic_store_n(&p->jvm_kind_scan_retry_after, UINT64_MAX,
+			 __ATOMIC_RELEASE);
+	pid = p->pid;
+	expected_stime = p->stime;
+	previous_scan_succeeded = scan_succeeded;
+	symbolizer_proc_unlock(p);
+
+	jvm_kind = detect_java_target_jvm(pid, &maps_scan_succeeded);
+	/* The maps fd may have referred to a process that exited while it was read.
+	 * Validate the PID identity before publishing the classification. */
+	observed_stime = get_process_starttime(pid);
+
+	symbolizer_proc_lock(p);
+	scan_succeeded = __atomic_load_n(&p->jvm_kind_scan_succeeded,
+					 __ATOMIC_RELAXED);
+	retry_after = __atomic_load_n(&p->jvm_kind_scan_retry_after,
+				      __ATOMIC_RELAXED);
+	if (symbolizer_proc_is_exit(p)) {
+		symbolizer_proc_unlock(p);
+		return false;
+	}
+	/* classify_java_process() may have completed a newer scan while this slow
+	 * read was outside the lock. Only the owner of the sentinel may publish. */
+	if (retry_after != UINT64_MAX) {
+		symbolizer_proc_unlock(p);
+		return scan_succeeded;
+	}
+	if (p->pid != pid || p->stime != expected_stime ||
+	    observed_stime == 0 || observed_stime != expected_stime) {
+		__atomic_store_n(&p->jvm_kind_scan_succeeded, false,
+				 __ATOMIC_RELEASE);
+		__atomic_store_n(&p->jvm_kind_scan_retry_after,
+				 current_sys_time_secs() +
+				 JAVA_TARGET_JVM_SCAN_RETRY_SECS,
+				 __ATOMIC_RELEASE);
+		symbolizer_proc_unlock(p);
+		return false;
+	}
+	if (maps_scan_succeeded) {
+		/* symcache_resolve() reads is_java/jvm_kind under this mutex. Keep
+		 * classification publication in the established p->lock -> p->mutex
+		 * order so a late custom-launcher transition is race-free. */
+		pthread_mutex_lock(&p->mutex);
+		java_target_jvm_kind_t previous_jvm_kind = p->jvm_kind;
+
+		p->jvm_kind = jvm_kind;
+		p->is_java = jvm_kind != JAVA_TARGET_JVM_UNKNOWN;
+		detached_resolver = prepare_java_target_transition_locked(
+			p, previous_jvm_kind, jvm_kind);
+		__atomic_store_n(
+			&p->jvm_kind_scan_retry_after,
+			java_target_jvm_success_retry_after(
+				p, previous_jvm_kind, previous_scan_succeeded,
+				jvm_kind),
+			__ATOMIC_RELEASE);
+		__atomic_store_n(&p->jvm_kind_scan_succeeded, true,
+				 __ATOMIC_RELEASE);
+		pthread_mutex_unlock(&p->mutex);
+		scan_succeeded = true;
+	} else {
+		/* Preserve a previous complete UNKNOWN scan across a transient read
+		 * failure; callers may keep using its ordinary native fallback. */
+		scan_succeeded = previous_scan_succeeded;
+		__atomic_store_n(&p->jvm_kind_scan_succeeded, scan_succeeded,
+				 __ATOMIC_RELEASE);
+		__atomic_store_n(&p->jvm_kind_scan_retry_after,
+				 current_sys_time_secs() +
+				 JAVA_TARGET_JVM_SCAN_RETRY_SECS,
+				 __ATOMIC_RELEASE);
+	}
+	destroy_proc_symcache(detached_resolver, (int)p->pid);
+	symbolizer_proc_unlock(p);
+	return scan_succeeded;
+}
+#endif
 
 static int config_symbolizer_proc_info(struct symbolizer_proc_info *p, int pid);
 
@@ -127,6 +511,18 @@ void set_java_syms_fetch_delay(int delay_secs)
 u64 get_java_syms_fetch_delay(void)
 {
 	return java_syms_fetch_delay;
+}
+
+void set_java_hotspot_symbolizer_enabled(bool enabled)
+{
+	__atomic_store_n(&g_java_hotspot_symbolizer_enabled, enabled,
+			 __ATOMIC_RELEASE);
+}
+
+bool java_hotspot_symbolizer_enabled(void)
+{
+	return __atomic_load_n(&g_java_hotspot_symbolizer_enabled,
+			       __ATOMIC_ACQUIRE);
 }
 
 #ifndef AARCH64_MUSL
@@ -392,22 +788,25 @@ static void destroy_proc_symcache(void *resolver, int pid)
 	free_symcache_count++;
 }
 
-static void free_proc_symcache(struct symbolizer_proc_info *p)
+static void free_proc_symbolizers(struct symbolizer_proc_info *p)
 {
 	void *resolver;
+	hotspot_pc_symbolizer_t *hotspot_symbolizer;
 
 	pthread_mutex_lock(&p->mutex);
 	resolver = symbolizer_proc_symcache_exchange(p, NULL);
+	hotspot_symbolizer = symbolizer_proc_hotspot_exchange(p, NULL);
 	pthread_mutex_unlock(&p->mutex);
 
-	/* No reader can accept the detached resolver after the mutex handoff. */
+	/* No reader can accept either detached symbolizer after the handoff. */
 	destroy_proc_symcache(resolver, (int)p->pid);
+	hotspot_pc_symbolizer_destroy(hotspot_symbolizer);
 }
 
 void free_proc_cache(struct symbolizer_proc_info *p)
 {
 	int pid = (int)p->pid;
-	free_proc_symcache(p);
+	free_proc_symbolizers(p);
 
 	vec_free(p->thread_names);
 	p->thread_names = NULL;
@@ -965,6 +1364,9 @@ static int config_symbolizer_proc_info(struct symbolizer_proc_info *p, int pid)
 	p->lock = 0;
 	pthread_mutex_init(&p->mutex, NULL);
 	symbolizer_proc_symcache_store(p, NULL);
+	symbolizer_proc_hotspot_store(p, NULL);
+	p->native_symcache_create_state = LOCAL_SYMBOLIZER_UNTRIED;
+	p->hotspot_symbolizer_create_state = LOCAL_SYMBOLIZER_UNTRIED;
 	p->thread_names = NULL;
 	p->thread_names_lock = 0;
 	p->netns_id = get_netns_id_from_pid(pid);
@@ -979,10 +1381,7 @@ static int config_symbolizer_proc_info(struct symbolizer_proc_info *p, int pid)
 	if (p->stime == 0)
 		return ETR_INVAL;
 
-	if (strcmp(p->comm, "java") == 0)
-		p->is_java = true;
-	else
-		p->is_java = false;
+	classify_java_process(p);
 
 	if ((current_sys_time_secs() - (p->stime / 1000ULL)) >=
 	    PROC_INFO_VERIFY_TIME) {
@@ -1072,11 +1471,7 @@ void get_process_info_by_pid(pid_t pid, u64 * stime, u64 * netns_id, char *name,
 			p->stime = proc_stime;
 			memcpy(p->comm, comm, sizeof(p->comm));
 			p->comm[sizeof(p->comm) - 1] = '\0';
-
-			if (strcmp(p->comm, "java") == 0)
-				p->is_java = true;
-			else
-				p->is_java = false;
+			classify_java_process(p);
 
 			p->verified = true;
 		}
@@ -1157,6 +1552,173 @@ static inline void java_expired_update(symbol_caches_hash_t * h,
 }
 
 /*
+ * 首次需要区分 JIT/native PC 时独立创建 HotSpot symbolizer。
+ *
+ * 构造会读取 libjvm 和 CodeHeap，必须在 p->lock/p->mutex 外执行；调用者
+ * 持有 p->use，保证锁外构造期间进程对象不会被释放。状态机让并发 reader
+ * 只发起一次构造，失败后本进程生命周期内不再重试。
+ */
+hotspot_pc_symbolizer_t *
+get_hotspot_symbolizer(struct symbolizer_proc_info *p, bool create)
+{
+	hotspot_pc_symbolizer_t *new_symbolizer = NULL;
+	hotspot_pc_symbolizer_t *symbolizer;
+	enum local_symbolizer_create_state state;
+	pid_t pid;
+
+	if (p == NULL || symbolizer_proc_is_exit(p) ||
+	    !java_hotspot_symbolizer_enabled())
+		return NULL;
+	if (!refresh_java_target_jvm_kind(p))
+		return NULL;
+
+	/*
+	 * 发布后句柄不会替换，且调用者的 p->use 阻止退出回收，因此正常
+	 * PC 热路径只需一次 acquire load，不争用进程自旋锁。
+	 */
+	symbolizer = symbolizer_proc_hotspot_load(p);
+	if (symbolizer != NULL) {
+		return symbolizer;
+	}
+	state = __atomic_load_n(&p->hotspot_symbolizer_create_state,
+				__ATOMIC_ACQUIRE);
+	if (!create || state != LOCAL_SYMBOLIZER_UNTRIED)
+		return NULL;
+
+	symbolizer_proc_lock(p);
+	symbolizer = symbolizer_proc_hotspot_load(p);
+	if (symbolizer != NULL) {
+		symbolizer_proc_unlock(p);
+		return symbolizer;
+	}
+	state = __atomic_load_n(&p->hotspot_symbolizer_create_state,
+				__ATOMIC_RELAXED);
+	if (!p->verified || symbolizer_proc_is_exit(p) ||
+	    !p->is_java || p->jvm_kind != JAVA_TARGET_JVM_HOTSPOT ||
+	    state != LOCAL_SYMBOLIZER_UNTRIED) {
+		/*
+		 * 缓存当前非 HotSpot 分类，让 UNKNOWN/OpenJ9 的后续 PC 绕过
+		 * 自旋锁；延迟扫描若发现 HotSpot，会把该状态恢复为 UNTRIED。
+		 */
+		if (symbolizer_proc_is_exit(p) ||
+		    p->jvm_kind != JAVA_TARGET_JVM_HOTSPOT)
+			__atomic_store_n(&p->hotspot_symbolizer_create_state,
+					 LOCAL_SYMBOLIZER_FAILED,
+					 __ATOMIC_RELEASE);
+		symbolizer_proc_unlock(p);
+		return NULL;
+	}
+	__atomic_store_n(&p->hotspot_symbolizer_create_state,
+			 LOCAL_SYMBOLIZER_CREATING, __ATOMIC_RELEASE);
+	pid = p->pid;
+	symbolizer_proc_unlock(p);
+
+	new_symbolizer = hotspot_pc_symbolizer_create((uint32_t)pid);
+	if (new_symbolizer == NULL)
+		ebpf_warning("Create HotSpot JIT symbolizer failed, pid=%d; will not retry.\n",
+			     pid);
+
+	/* Keep the global nesting order used by symbols_cache_update():
+	 * p->lock -> p->mutex. The expensive constructor remains outside both. */
+	symbolizer_proc_lock(p);
+	pthread_mutex_lock(&p->mutex);
+	if (symbolizer_proc_is_exit(p) || !p->is_java ||
+	    p->jvm_kind != JAVA_TARGET_JVM_HOTSPOT ||
+	    !java_hotspot_symbolizer_enabled()) {
+		symbolizer = NULL;
+		__atomic_store_n(&p->hotspot_symbolizer_create_state,
+				 LOCAL_SYMBOLIZER_FAILED, __ATOMIC_RELEASE);
+	} else {
+		symbolizer = symbolizer_proc_hotspot_load(p);
+		if (symbolizer == NULL && new_symbolizer != NULL) {
+			symbolizer_proc_hotspot_store(p, new_symbolizer);
+			symbolizer = new_symbolizer;
+			new_symbolizer = NULL;
+		}
+		__atomic_store_n(
+			&p->hotspot_symbolizer_create_state,
+			symbolizer != NULL ? LOCAL_SYMBOLIZER_READY :
+				LOCAL_SYMBOLIZER_FAILED,
+			__ATOMIC_RELEASE);
+	}
+	pthread_mutex_unlock(&p->mutex);
+	symbolizer_proc_unlock(p);
+
+	/* 退出或其它发布者抢先安装时，释放没有公开的候选句柄。 */
+	hotspot_pc_symbolizer_destroy(new_symbolizer);
+	return symbolizer;
+}
+
+/*
+ * 确认 PC 不属于 CodeCache 后，才独立创建 BCC native cache。
+ * bcc_native_symcache_new()/resolve() 通过链接器包装仅过滤 perf-map，仍
+ * 保留 BCC 对 ELF、SO、可执行文件和 vDSO 的原生解析能力。
+ */
+static void *java_native_symcache_create_if_absent(
+	struct symbolizer_proc_info *p, pid_t pid)
+{
+	void *new_cache = NULL;
+	void *cache;
+
+	if (p == NULL || !java_hotspot_symbolizer_enabled())
+		return NULL;
+
+	symbolizer_proc_lock(p);
+	if (symbolizer_proc_is_exit(p) || !p->is_java ||
+	    p->jvm_kind != JAVA_TARGET_JVM_HOTSPOT) {
+		symbolizer_proc_unlock(p);
+		return NULL;
+	}
+	cache = symbolizer_proc_symcache_load(p);
+	if (cache != NULL) {
+		p->native_symcache_create_state = LOCAL_SYMBOLIZER_READY;
+		symbolizer_proc_unlock(p);
+		return cache;
+	}
+	if (p->native_symcache_create_state != LOCAL_SYMBOLIZER_UNTRIED) {
+		symbolizer_proc_unlock(p);
+		return NULL;
+	}
+	p->native_symcache_create_state = LOCAL_SYMBOLIZER_CREATING;
+	symbolizer_proc_unlock(p);
+
+	new_cache = bcc_native_symcache_new((int)pid, &lazy_opt);
+	if (new_cache == NULL)
+		ebpf_warning("Create native-only BCC symbol cache for HotSpot process failed, pid=%d; will not retry.\n",
+			     pid);
+
+	/* Keep the global nesting order used by symbols_cache_update():
+	 * p->lock -> p->mutex. The expensive constructor remains outside both. */
+	symbolizer_proc_lock(p);
+	pthread_mutex_lock(&p->mutex);
+	if (symbolizer_proc_is_exit(p) || !p->is_java ||
+	    p->jvm_kind != JAVA_TARGET_JVM_HOTSPOT ||
+	    !java_hotspot_symbolizer_enabled()) {
+		cache = NULL;
+		p->native_symcache_create_state = LOCAL_SYMBOLIZER_FAILED;
+	} else {
+		cache = symbolizer_proc_symcache_load(p);
+		if (cache == NULL && new_cache != NULL) {
+			(void)symbolizer_proc_symcache_exchange(p, new_cache);
+			cache = new_cache;
+			new_cache = NULL;
+			__sync_fetch_and_add(&add_symcache_count, 1);
+			CLIB_MEMORY_STORE_BARRIER();
+		}
+		p->native_symcache_create_state =
+			cache != NULL ? LOCAL_SYMBOLIZER_READY :
+			LOCAL_SYMBOLIZER_FAILED;
+	}
+	pthread_mutex_unlock(&p->mutex);
+	symbolizer_proc_unlock(p);
+
+	/* 并发发布或进程退出时，候选 cache 从未对 reader 可见。 */
+	if (new_cache != NULL)
+		bcc_free_symcache(new_cache, (int)pid);
+	return cache;
+}
+
+/*
  * Cache for obtaining symbol information of the binary
  * executable corresponding to a PID, and rebuilding it
  * if the cache does not exist.
@@ -1193,9 +1755,41 @@ void *get_symbol_cache(pid_t pid, bool new_cache)
 	kv.v.proc_info_p = 0;
 	p = find_proc_info_and_get_ref(&kv);
 	if (p != NULL) {
+		/* An unreadable maps scan is retried only for the opt-in HotSpot path.
+		 * Until one complete read succeeds, do not accidentally invoke legacy
+		 * Java attach. A readable UNKNOWN result may use the native fallback and
+		 * remains eligible for the bounded delayed rescan above. */
+		if (java_hotspot_symbolizer_enabled() &&
+		    !refresh_java_target_jvm_kind(p)) {
+			AO_DEC(&p->use);
+			return NULL;
+		}
 		symbolizer_proc_lock(p);
 		u64 curr_time = current_sys_time_secs();
 		if (p->verified) {
+			/*
+			 * HotSpot JIT PCs are handled by the Rust CodeCache reader.
+			 * Only a confirmed non-CodeCache PC reaches this function, so
+			 * create a BCC cache that excludes perf-map modules and skip the
+			 * legacy Java Agent refresh path entirely.
+			 */
+			if (p->is_java &&
+			    p->jvm_kind == JAVA_TARGET_JVM_HOTSPOT &&
+			    java_hotspot_symbolizer_enabled()) {
+				void *cache = symbolizer_proc_symcache_load(p);
+				bool create_native_symcache =
+					cache == NULL &&
+					p->native_symcache_create_state ==
+						LOCAL_SYMBOLIZER_UNTRIED;
+
+				symbolizer_proc_unlock(p);
+				if (create_native_symcache)
+					cache = java_native_symcache_create_if_absent(
+						p, pid);
+				AO_DEC(&p->use);
+				return cache;
+			}
+
 			/*
 			 * If an unknown frame appears during the process of symbolizing
 			 * the address of the Java process, we need to re-obtain the sy-
