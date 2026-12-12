@@ -16,6 +16,7 @@
 
 #include <sys/stat.h>
 #include <malloc.h>
+#include <pthread.h>
 #include <sys/mman.h>
 #include <unistd.h>		// sysconf()
 #include "types.h"
@@ -41,6 +42,62 @@
 #endif
 
 static clib_mem_main_t mem_main;
+
+// 每个线程独占一个缓存行，0 号槽用于注册失败或槽位用尽时的共享计数。
+#define MEM_STAT_SLOTS 1024
+enum mem_stat_type { MEM_ALLOC, MEM_FREE };
+static struct {
+	u64 bytes[2];
+} __attribute__ ((aligned(CLIB_CACHE_LINE_BYTES))) mem_stats[MEM_STAT_SLOTS];
+
+static bool slot_used[MEM_STAT_SLOTS];
+static pthread_key_t mem_stat_key;
+static bool mem_stat_ready;
+// mem.c 静态链接到可执行程序，直接通过 TLS 偏移访问线程的计数器指针。
+static __thread u64 *local_bytes __attribute__((tls_model("initial-exec")));
+
+static void release_mem_slot(void *used)
+{
+	// 保留累计值，后续析构函数中的分配和释放记入共享槽。
+	local_bytes = NULL;
+	__atomic_clear((bool *) used, __ATOMIC_RELEASE);
+}
+
+static bool bind_mem_slot(void)
+{
+	// 每个线程只尝试一次，退出时的其他析构函数也不会重新占槽。
+	static __thread bool attempted;
+	if (attempted || !mem_stat_ready)
+		return false;
+	attempted = true;
+	for (int i = 1; i < MEM_STAT_SLOTS; i++) {
+		if (__atomic_load_n(&slot_used[i], __ATOMIC_RELAXED) ||
+		    __atomic_test_and_set(&slot_used[i], __ATOMIC_ACQUIRE))
+			continue;
+		if (pthread_setspecific(mem_stat_key, &slot_used[i]) != 0) {
+			release_mem_slot(&slot_used[i]);
+			return false;
+		}
+		local_bytes = mem_stats[i].bytes;
+		return true;
+	}
+	return false;
+}
+
+static_always_inline void mem_stat_add(enum mem_stat_type type, u64 bytes)
+{
+	if (PREDICT_FALSE(!local_bytes) && !bind_mem_slot()) {
+		__atomic_fetch_add(&mem_stats[0].bytes[type], bytes,
+				   __ATOMIC_RELEASE);
+		return;
+	}
+
+	// 单写者用普通加法，原子读写保证采样线程可并发读取。
+	u64 *counter = &local_bytes[type];
+	u64 total = __atomic_load_n(counter, __ATOMIC_RELAXED);
+	total += bytes;
+	__atomic_store_n(counter, total, __ATOMIC_RELEASE);
+}
 
 static uword mem_get_fd_page_size(int fd)
 {
@@ -147,7 +204,7 @@ void clib_mem_free(void *p)
 {
 	void *start = p - sizeof(u64);
 	u64 mem_size = *(u64 *) start;
-	atomic64_add(&mem_main.clib_free_mem_bytes, mem_size);
+	mem_stat_add(MEM_FREE, mem_size);
 #ifdef DF_MEM_DEBUG
 	mem_del_list(pointer_to_uword(start));
 #endif
@@ -178,7 +235,7 @@ void *clib_mem_alloc_aligned(const char *name, uword size,
 		*alloc_sz = size - extra_len;
 
 	*(u64 *) ptr = size;
-	atomic64_add(&mem_main.clib_alloc_mem_bytes, size);
+	mem_stat_add(MEM_ALLOC, size);
 
 #ifdef DF_MEM_DEBUG
 	mem_add_list(name, pointer_to_uword(ptr), size);
@@ -212,8 +269,7 @@ void *clib_mem_realloc_aligned(const char *name, void *p, uword size,
 
 	*alloc_sz = size;
 	*(u64 *) ptr = size + extra_len;
-	atomic64_add(&mem_main.clib_alloc_mem_bytes,
-		     (size + extra_len - old_size));
+	mem_stat_add(MEM_ALLOC, size + extra_len - old_size);
 
 #ifdef DF_MEM_DEBUG
 	mem_del_list(pointer_to_uword(start));
@@ -263,11 +319,20 @@ uword clib_mem_vm_reserve(uword size, clib_mem_page_sz_t log2_page_sz)
 	return (uword) base + sys_page_sz;
 }
 
+static inline u64 mem_stat_sum(enum mem_stat_type type)
+{
+	u64 total = 0;
+	for (int i = 0; i < MEM_STAT_SLOTS; i++)
+		total += __atomic_load_n(&mem_stats[i].bytes[type],
+					 __ATOMIC_ACQUIRE);
+	return total;
+}
+
 void get_mem_stat(u64 * alloc_b, u64 * free_b)
 {
-	clib_mem_main_t *mm = &mem_main;
-	*alloc_b = atomic64_read(&mm->clib_alloc_mem_bytes);
-	*free_b = atomic64_read(&mm->clib_free_mem_bytes);
+	// 分配和释放可以跨线程。先汇总释放量，再读取对应的分配量。
+	*free_b = mem_stat_sum(MEM_FREE);
+	*alloc_b = mem_stat_sum(MEM_ALLOC);
 }
 
 void clib_mem_init(void)
@@ -283,8 +348,10 @@ void clib_mem_init(void)
 
 	page_size = sysconf_page_size;
 	mm->log2_page_sz = min_log2(page_size);
-	atomic64_init(&mm->clib_alloc_mem_bytes);
-	atomic64_init(&mm->clib_free_mem_bytes);
+	memset(mem_stats, 0, sizeof(mem_stats));
+	if (!mem_stat_ready)
+		mem_stat_ready = pthread_key_create(&mem_stat_key,
+						    release_mem_slot) == 0;
 
 	/* fetch system hugeppage size */
 	if ((fd = syscall(__NR_memfd_create, "test", MFD_HUGETLB)) != -1) {
