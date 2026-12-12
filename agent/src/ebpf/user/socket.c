@@ -1119,7 +1119,9 @@ static int register_events_handle(struct reader_forward_info *fwd_info,
 
 	q_idx = fwd_info->queue_id;
 	q = &tracer->queues[q_idx];
-	block_head = malloc(sizeof(struct mem_block_head) + size);
+	block_head = clib_mem_alloc_aligned("socket_event",
+					    sizeof(*block_head) + size, 0,
+					    NULL);
 	if (block_head == NULL) {
 		ebpf_warning("block_head alloc memory failed\n");
 		return ETR_NOMEM;
@@ -1127,17 +1129,16 @@ static int register_events_handle(struct reader_forward_info *fwd_info,
 
 	void *data = block_head + 1;
 	memcpy(data, meta, size);
-	nr = ring_sp_enqueue_burst(q->r, (void **)&data, 1, NULL);
-	if (nr < 1) {
-		atomic64_add(&q->enqueue_lost, 1);
-		free(block_head);
-		ebpf_warning("Add ring(q:%d) failed\n", q_idx);
-		return ETR_NOROOM;
-	}
-
 	block_head->free_ptr = block_head;
 	block_head->is_last = 1;
 	block_head->fn = fn;
+	nr = ring_sp_enqueue_burst(q->r, (void **)&data, 1, NULL);
+	if (nr < 1) {
+		atomic64_add(&q->enqueue_lost, 1);
+		clib_mem_free(block_head);
+		ebpf_warning("Add ring(q:%d) failed\n", q_idx);
+		return ETR_NOROOM;
+	}
 
 	pthread_mutex_lock(&q->mutex);
 	pthread_cond_signal(&q->cond);
@@ -1328,9 +1329,10 @@ static void reader_raw_cb(void *cookie, void *raw, int raw_size)
 	alloc_len += get_additional_memory_size(buf);
 	alloc_len = CACHE_LINE_ROUNDUP(alloc_len);	// 保持cache line对齐
 
-	void *socket_data_buff = malloc(alloc_len);
+	void *socket_data_buff =
+	    clib_mem_alloc_aligned("socket_batch", alloc_len, 0, NULL);
 	if (socket_data_buff == NULL) {
-		ebpf_warning("malloc() error.\n");
+		ebpf_warning("Socket batch allocation failed.\n");
 		atomic64_inc(&q->heap_get_failed);
 		return;
 	}
@@ -1500,27 +1502,26 @@ static void reader_raw_cb(void *cookie, void *raw, int raw_size)
 		data_buf_ptr += sizeof(*submit_data) + submit_data->cap_len;
 	}
 
-	nr = ring_sp_enqueue_burst
-	    (q->r, (void **)burst_data, buf->events_num, NULL);
-
-	if (nr < buf->events_num) {
-		int lost = buf->events_num - nr;
-		atomic64_add(&q->enqueue_lost, lost);
-		if (lost == buf->events_num) {
-			free(socket_data_buff);
-			return;
-		}
-		int i;
+	/* 单生产者确定入队数量后，消费者只会增加空位。发布前标记尾项。 */
+	nr = clib_min(buf->events_num, ring_free_count(q->r));
+	if (nr > 0) {
 		for (i = nr; i < buf->events_num; i++) {
 			if (burst_data[i]->source == DATA_SOURCE_DPDK)
 				atomic64_inc(&tracer->dropped_pkts);
 		}
-	}
 
-	submit_data = burst_data[nr - 1];
-	submit_data->batch_last_data = true;
-	block_head = (struct mem_block_head *)submit_data - 1;
-	block_head->is_last = 1;
+		submit_data = burst_data[nr - 1];
+		submit_data->batch_last_data = true;
+		block_head = (struct mem_block_head *)submit_data - 1;
+		block_head->is_last = 1;
+		nr = ring_sp_enqueue_bulk(q->r, (void **)burst_data, nr, NULL);
+	}
+	if (nr < buf->events_num)
+		atomic64_add(&q->enqueue_lost, buf->events_num - nr);
+	if (nr == 0) {
+		clib_mem_free(socket_data_buff);
+		return;
+	}
 
 	/*
 	 * 通知工作线程进行dequeue，并进行数据处理。
@@ -3499,7 +3500,13 @@ static void pkts_stats(struct bpf_tracer *t, struct socket_trace_stats *stats)
 struct socket_trace_stats socket_tracer_stats(void)
 {
 	struct socket_trace_stats stats;
+	u64 alloc_b, free_b;
 	memset(&stats, 0, sizeof(stats));
+
+	get_mem_stat(&alloc_b, &free_b);
+	/* 两个计数分别读取，防止并发分配和释放造成无符号下溢。 */
+	if (alloc_b >= free_b)
+		stats.clib_mem_in_use_bytes = alloc_b - free_b;
 
 	struct bpf_tracer *t = find_bpf_tracer(SK_TRACER_NAME);
 	if (t == NULL)

@@ -504,6 +504,9 @@ pub struct SK_TRACE_STATS {
     pub proc_cache_rejected_total: u64,
     pub proc_cache_reclaimed_total: u64,
     pub proc_cache_oldest_wait_secs: u64,
+
+    // clib_mem 已分配且尚未释放的字节数。
+    pub clib_mem_in_use_bytes: u64,
 }
 
 #[repr(C)]

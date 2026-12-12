@@ -17,6 +17,7 @@
 #ifndef DF_USER_SOCKET_H
 #define DF_USER_SOCKET_H
 #include "config.h"
+#include "mem.h"
 
 #ifndef CACHE_LINE_SIZE
 #define CACHE_LINE_SIZE 64
@@ -223,6 +224,9 @@ struct socket_trace_stats {
 	uint64_t proc_cache_rejected_total;
 	uint64_t proc_cache_reclaimed_total;
 	uint64_t proc_cache_oldest_wait_secs;
+
+	/* clib_mem 已分配且尚未释放的字节数。 */
+	uint64_t clib_mem_in_use_bytes;
 };
 
 struct bpf_offset_param_array {
@@ -437,7 +441,7 @@ prefetch_and_process_data(struct bpf_tracer *t, int id, int nb_rx, void **datas_
 		}
 
 		if (block_head->is_last == 1)
-			free(block_head->free_ptr);
+			clib_mem_free(block_head->free_ptr);
 	}
 }
 
