@@ -819,10 +819,9 @@ static inline void update_matched_process_in_total(struct profiler_context *ctx,
 	/* append 2 byte for ';''\0' */
 	int len = sizeof(stack_trace_msg_t) + strlen(trace_str) + 2;
 	stack_trace_msg_t *msg = alloc_stack_trace_msg(len);
-	if (msg == NULL) {
-		clib_mem_free(trace_str);
+	if (msg == NULL)
 		return;
-	}
+
 	memset(msg, 0, len);
 	set_stack_trace_msg(ctx, msg, v, false, 0, ns_id, process_name, container_id);
 	snprintf((char *)&msg->data[0], strlen(trace_str) + 2, "%s", trace_str);

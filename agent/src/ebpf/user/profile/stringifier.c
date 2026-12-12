@@ -93,18 +93,22 @@ int init_stack_str_hash(stack_str_hash_t * h, const char *name)
 	memset(h, 0, sizeof(*h));
 	u32 nbuckets = STRINGIFIER_STACK_STR_HASH_BUCKETS_NUM;
 	u64 hash_memory_size = STRINGIFIER_STACK_STR_HASH_MEM_SZ;	// 1G bytes
-	h->private =
+	struct stack_str_hash_ext_data *ext =
 	    clib_mem_alloc_aligned("hash_ext_data",
-				   sizeof(struct stack_str_hash_ext_data),
-				   0, NULL);
-	if (h->private == NULL)
+				   sizeof(*ext), 0, NULL);
+	if (ext == NULL)
 		return ETR_NOMEM;
 
-	struct stack_str_hash_ext_data *ext = h->private;
+	int ret = stack_str_hash_init(h, (char *)name, nbuckets, hash_memory_size);
+	if (ret != 0) {
+		clib_mem_free(ext);
+		return ret;
+	}
+
 	ext->stack_str_kvps = NULL;
 	ext->clear_hash = false;
-
-	return stack_str_hash_init(h, (char *)name, nbuckets, hash_memory_size);
+	h->private = ext;
+	return 0;
 }
 
 void release_stack_str_hash(stack_str_hash_t * h)
@@ -352,7 +356,7 @@ static inline int symcache_resolve(pid_t pid, void *resolver, u64 address,
 			ret = bcc_symcache_resolve(resolver, address, sym);
 			if (ret == 0) {
 				*sym_ptr = proc_symbol_name_fetch(pid, sym);
-				if (p->is_java) {
+				if (p->is_java && *sym_ptr != NULL) {
 					// handle java encoded symbols
 					char *new_sym =
 					    rewrite_java_symbol(*sym_ptr);
@@ -664,24 +668,22 @@ static char *folded_stack_trace_string(struct bpf_tracer *t,
 
 	kv.key = (u64) stack_id;
 	kv.value = pointer_to_uword(str);
-	/* memoized stack trace string. Because the stack-ids
-	   are not stable across profiler iterations. */
+
+	/* 每轮结束时只遍历向量清理缓存，先登记再插入哈希表。 */
+	struct stack_str_hash_ext_data *ext = h->private;
+	int ret = VEC_OK;
+	vec_add1(ext->stack_str_kvps, kv, ret);
+	if (ret != VEC_OK) {
+		ebpf_warning("vec add failed\n");
+		clib_mem_free(str);
+		return NULL;
+	}
+
 	if (stack_str_hash_add_del(h, &kv, 1 /* is_add */ )) {
 		ebpf_warning("stack_str_hash_add_del() failed.\n");
-		clib_mem_free((void *)str);
-		str = NULL;
-	} else {
-		/*
-		 * The new key-value pair has been successfully added.
-		 * At the same time, add it to the additional data fo
-		 * quick reference and easy access.
-		 */
-		int ret = VEC_OK;
-		struct stack_str_hash_ext_data *ext = h->private;
-		vec_add1(ext->stack_str_kvps, kv, ret);
-		if (ret != VEC_OK) {
-			ebpf_warning("vec add failed\n");
-		}
+		vec_set_len(ext->stack_str_kvps, vec_len(ext->stack_str_kvps) - 1);
+		clib_mem_free(str);
+		return NULL;
 	}
 
 	return str;
