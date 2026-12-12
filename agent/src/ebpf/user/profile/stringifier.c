@@ -93,18 +93,22 @@ int init_stack_str_hash(stack_str_hash_t * h, const char *name)
 	memset(h, 0, sizeof(*h));
 	u32 nbuckets = STRINGIFIER_STACK_STR_HASH_BUCKETS_NUM;
 	u64 hash_memory_size = STRINGIFIER_STACK_STR_HASH_MEM_SZ;	// 1G bytes
-	h->private =
+	struct stack_str_hash_ext_data *ext =
 	    clib_mem_alloc_aligned("hash_ext_data",
-				   sizeof(struct stack_str_hash_ext_data),
-				   0, NULL);
-	if (h->private == NULL)
+				   sizeof(*ext), 0, NULL);
+	if (ext == NULL)
 		return ETR_NOMEM;
 
-	struct stack_str_hash_ext_data *ext = h->private;
+	int ret = stack_str_hash_init(h, (char *)name, nbuckets, hash_memory_size);
+	if (ret != 0) {
+		clib_mem_free(ext);
+		return ret;
+	}
+
 	ext->stack_str_kvps = NULL;
 	ext->clear_hash = false;
-
-	return stack_str_hash_init(h, (char *)name, nbuckets, hash_memory_size);
+	h->private = ext;
+	return 0;
 }
 
 void release_stack_str_hash(stack_str_hash_t * h)
