@@ -356,7 +356,7 @@ static inline int symcache_resolve(pid_t pid, void *resolver, u64 address,
 			ret = bcc_symcache_resolve(resolver, address, sym);
 			if (ret == 0) {
 				*sym_ptr = proc_symbol_name_fetch(pid, sym);
-				if (p->is_java) {
+				if (p->is_java && *sym_ptr != NULL) {
 					// handle java encoded symbols
 					char *new_sym =
 					    rewrite_java_symbol(*sym_ptr);
