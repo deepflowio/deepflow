@@ -2417,6 +2417,44 @@ i.e., `proc.golang_symbol_table` must be included in `inputs.proc.process_matche
 
 #### Java {#inputs.proc.symbol_table.java}
 
+##### Agentless HotSpot JIT Symbolization {#inputs.proc.symbol_table.java.hotspot_symbolizer_enabled}
+
+**Tags**:
+
+<mark>agent_restart</mark>
+
+**FQCN**:
+
+`inputs.proc.symbol_table.java.hotspot_symbolizer_enabled`
+
+**Default value**:
+```yaml
+inputs:
+  proc:
+    symbol_table:
+      java:
+        hotspot_symbolizer_enabled: false
+```
+
+**Schema**:
+| Key  | Value                        |
+| ---- | ---------------------------- |
+| Type | bool |
+
+**Description**:
+
+When enabled, deepflow-agent performs agentless, out-of-process HotSpot JIT symbolization by reading the
+target JVM's CodeCache and metadata. Native executable and shared-library symbols continue to use the BCC
+symbol cache without loading its synthetic perf-map module. For HotSpot processes, this path does not
+request Java Agent attachment and does not create, read, or delete `perf-<pid>.map` or
+`perf-<pid>.log`. OpenJ9 continues to use the existing Java Agent/perf-map path.
+
+When disabled, Java symbolization keeps the v6.6 path: an unresolved Java address sets
+`unknown_syms_found`, then the configured defer window triggers Java Agent collection and BCC cache
+refresh from the public perf-map/perf-log files. That legacy path retains its existing file lifecycle.
+The default is disabled for upgrade compatibility. This is a cold-start setting and requires restarting
+deepflow-agent to take effect.
+
 ##### Refresh Defer Duration {#inputs.proc.symbol_table.java.refresh_defer_duration}
 
 **Tags**:
@@ -5691,18 +5729,20 @@ retired reclaim list.
 
 A retired object continues to consume one entry until its reference
 count reaches zero. Its BCC symbol cache is detached and reclaimed
-independently, so a delayed reference normally retains only the proc-info
-object and its directly accounted data, not the large symbol cache.
+independently. An agentless HotSpot symbolizer must remain alive until
+all users release the retired object, so a delayed reference can retain
+its JIT LRU.
 
 The valid range is 1,024 to 262,144 entries, and the default is 65,536.
-On x86_64, one proc-info structure currently occupies about 240 bytes.
-Across the configurable range, the structures occupy about 240 KiB to
-60 MiB (15 MiB at the default). If every object is active, raw hash KVs
+On x86_64, one proc-info structure currently occupies about 272 bytes.
+Across the configurable range, the structures occupy about 272 KiB to
+68 MiB (17 MiB at the default). If every object is active, raw hash KVs
 add about 16 KiB to 4 MiB (1 MiB at the default), for a combined base
-estimate of about 256 KiB to 64 MiB. Actual usage can be much higher
+estimate of about 288 KiB to 72 MiB. Actual usage can be much higher
 because this estimate excludes thread-name vectors, BCC symbol caches,
 allocator overhead, hash bucket allocation/growth and fragmentation, and
-shared mount-cache data.
+shared mount-cache data. When agentless HotSpot symbolization is enabled,
+its Rust JIT LRU budget (up to about 64 MiB per JVM) is also excluded.
 
 When the limit is reached, new proc-info objects are skipped. Existing
 entries continue to be queried, deleted, and reclaimed; target processes

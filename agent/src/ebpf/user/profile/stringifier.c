@@ -326,6 +326,206 @@ failed:
 	return NULL;
 }
 
+#define HOTSPOT_INLINE_FRAME_STACK_CAPACITY 8U
+#define HOTSPOT_INLINE_FRAME_LIMIT 64U
+
+static size_t hotspot_source_line_digits(uint32_t source_line)
+{
+	size_t digits = 1;
+
+	while (source_line >= 10) {
+		source_line /= 10;
+		digits++;
+	}
+	return digits;
+}
+
+/*
+ * folded stack 使用分号分隔逻辑栈帧，因此函数名或文件名自身的分号不能原样
+ * 写入，否则下游会把一个名字错误拆成两个栈帧。这里仅转义帧内容；真正用于
+ * 分隔 inline frame 的分号由 hotspot_format_frames() 单独插入。
+ */
+static void hotspot_copy_folded_component(char *destination,
+					  const uint8_t *source,
+					  size_t length)
+{
+	size_t index;
+
+	for (index = 0; index < length; index++)
+		destination[index] = source[index] == ';' ? ':' : source[index];
+}
+
+/*
+ * 一个 JIT 物理 PC 可以对应多个 Java 逻辑栈帧。Rust 为了贴近 HotSpot scope
+ * 解码顺序，按“最内层 -> 最外层”返回；而 DeepFlow folded stack 按调用方向
+ * 保存为“最外层 -> 最内层”，所以这里必须反向遍历：
+ *
+ * void pkg.Outer.outer()[Outer.java:10];
+ * void pkg.Middle.middle()[Middle.java:20];
+ * void pkg.Inner.inner()[Inner.java:30]
+ *
+ * 本函数返回的不是单个普通符号名，而是一段可以直接嵌入最终 folded stack 的
+ * 子串。上层仍会在该物理 PC 后追加一个分号，从而自然连接下一个物理栈帧。
+ * 这样无需改变 bpf_get_stackid() 保存的物理地址数组，也能把一个 PC 展开成
+ * 多个火焰图节点。
+ *
+ * source_line=0 或 source_file 为空表示源码位置不可用，此时只输出函数名，
+ * 不能生成容易被误认为真实源码位置的 ":0"。源码位置紧跟函数名，并使用
+ * [Source.java:line] 格式。
+ */
+static char *hotspot_format_frames(hotspot_symbol_frame_t *frames,
+				   uint32_t frame_count)
+{
+	hotspot_symbol_frame_t *frame;
+	size_t function_len;
+	size_t source_len;
+	size_t result_len = 0;
+	size_t offset = 0;
+	uint32_t index;
+	uint32_t valid_frames = 0;
+	char *result;
+
+	if (frames == NULL || frame_count == 0 ||
+	    frame_count > HOTSPOT_INLINE_FRAME_LIMIT)
+		return NULL;
+
+	for (index = frame_count; index > 0; index--) {
+		frame = &frames[index - 1];
+		frame->function_name[HOTSPOT_SYMBOL_NAME_CAPACITY - 1] = '\0';
+		frame->source_file[HOTSPOT_SOURCE_FILE_CAPACITY - 1] = '\0';
+		function_len = strlen((char *)frame->function_name);
+		if (function_len == 0)
+			continue;
+		source_len = strlen((char *)frame->source_file);
+		if (valid_frames != 0)
+			result_len++;
+		result_len += function_len;
+		if (source_len != 0 && frame->source_line != 0)
+			result_len += source_len +
+				hotspot_source_line_digits(frame->source_line) + 3;
+		valid_frames++;
+	}
+	if (valid_frames == 0)
+		return NULL;
+
+	result = clib_mem_alloc_aligned(
+		"hotspot_inline_symbol", result_len + 1, 0, NULL);
+	if (result == NULL)
+		return NULL;
+
+	valid_frames = 0;
+	for (index = frame_count; index > 0; index--) {
+		char source_line[16];
+		int source_line_len;
+
+		frame = &frames[index - 1];
+		function_len = strlen((char *)frame->function_name);
+		if (function_len == 0)
+			continue;
+		source_len = strlen((char *)frame->source_file);
+		if (valid_frames != 0)
+			result[offset++] = ';';
+		hotspot_copy_folded_component(
+			result + offset, frame->function_name, function_len);
+		offset += function_len;
+		if (source_len != 0 && frame->source_line != 0) {
+			result[offset++] = '[';
+			hotspot_copy_folded_component(
+				result + offset, frame->source_file, source_len);
+			offset += source_len;
+			result[offset++] = ':';
+			source_line_len = snprintf(
+				source_line, sizeof(source_line), "%u]",
+				(unsigned int)frame->source_line);
+			if (source_line_len <= 0 ||
+			    (size_t)source_line_len >= sizeof(source_line)) {
+				clib_mem_free(result);
+				return NULL;
+			}
+			memcpy(result + offset, source_line,
+			       (size_t)source_line_len);
+			offset += (size_t)source_line_len;
+		}
+		valid_frames++;
+	}
+	result[offset] = '\0';
+	return result;
+}
+
+/*
+ * 用目标 JVM 的 CodeCache 解析一个物理 PC。
+ *
+ * info_p 的 use 引用由上层 stringifier 持有，因此调用期间进程退出清理不能
+ * 释放 HotSpot symbolizer。句柄已经由前置 CodeCache 分类取得；这里绝不持有
+ * p->lock 或 p->mutex 执行可能较慢的跨进程内存读取。
+ *
+ * 一个物理 PC 可能对应多层 inline frame。利用 folded stack 的分号分隔格式，
+ * 将 Rust 返回的帧反向拼成最外层到最内层的多个逻辑栈帧。
+ */
+static char *hotspot_symbolize_address(hotspot_pc_symbolizer_t *symbolizer,
+				       u64 address)
+{
+	hotspot_symbol_frame_t stack_frames[HOTSPOT_INLINE_FRAME_STACK_CAPACITY];
+	hotspot_symbol_frame_t *frames = stack_frames;
+	hotspot_symbolize_status_t status;
+	uint32_t frame_count = 0;
+	char *result = NULL;
+	bool allocated = false;
+
+	if (symbolizer == NULL || address == 0)
+		return NULL;
+
+	status = hotspot_symbolize_pc(
+		symbolizer, address, frames,
+		HOTSPOT_INLINE_FRAME_STACK_CAPACITY, &frame_count);
+	if (status == HOTSPOT_SYMBOLIZE_STATUS_BUFFER_TOO_SMALL) {
+		if (frame_count == 0 || frame_count > HOTSPOT_INLINE_FRAME_LIMIT)
+			return NULL;
+		frames = clib_mem_alloc_aligned(
+			"hotspot_symbol_frames",
+			frame_count * sizeof(*frames), 0, NULL);
+		if (frames == NULL)
+			return NULL;
+		allocated = true;
+		status = hotspot_symbolize_pc(
+			symbolizer, address, frames, frame_count, &frame_count);
+	}
+	if (status == HOTSPOT_SYMBOLIZE_STATUS_SUCCESS && frame_count > 0)
+		result = hotspot_format_frames(frames, frame_count);
+	if (allocated)
+		clib_mem_free(frames);
+	return result;
+}
+
+/* Only recognize BCC's synthetic /.../perf-<decimal-pid>.map module. */
+static bool symbol_module_is_perf_map(const char *module)
+{
+	static const char prefix[] = "perf-";
+	static const char suffix[] = ".map";
+	const char *basename;
+	const char *cursor;
+	const char *suffix_start;
+	size_t length;
+
+	if (module == NULL)
+		return false;
+	basename = strrchr(module, '/');
+	basename = basename != NULL ? basename + 1 : module;
+	length = strlen(basename);
+	if (length <= sizeof(prefix) - 1 + sizeof(suffix) - 1 ||
+	    strncmp(basename, prefix, sizeof(prefix) - 1) != 0 ||
+	    strcmp(basename + length - (sizeof(suffix) - 1), suffix) != 0)
+		return false;
+
+	suffix_start = basename + length - (sizeof(suffix) - 1);
+	for (cursor = basename + sizeof(prefix) - 1;
+	     cursor < suffix_start; cursor++) {
+		if (*cursor < '0' || *cursor > '9')
+			return false;
+	}
+	return true;
+}
+
 static inline int symcache_resolve(pid_t pid, void *resolver, u64 address,
 				   struct bcc_symbol *sym, void *info_p,
 				   char **sym_ptr)
@@ -341,15 +541,40 @@ static inline int symcache_resolve(pid_t pid, void *resolver, u64 address,
 		struct symbolizer_proc_info *p = info_p;
 		if (p) {
 			bool mark_unknown = false;
+			bool native_only;
 
 			pthread_mutex_lock(&p->mutex);
 			/* Validate the resolver while replacement is excluded. */
 			if (symbolizer_proc_is_exit(p) || resolver == NULL
 			    || resolver != symbolizer_proc_symcache_load(p)) {
 				pthread_mutex_unlock(&p->mutex);
-				return (-1);
+				return -1;
 			}
-			ret = bcc_symcache_resolve(resolver, address, sym);
+			native_only = p->is_java &&
+				p->jvm_kind == JAVA_TARGET_JVM_HOTSPOT &&
+				java_hotspot_symbolizer_enabled();
+			ret = native_only ?
+				bcc_native_symcache_resolve(
+					resolver, address, sym, true) :
+				bcc_symcache_resolve(resolver, address, sym);
+			/*
+			 * ebpf.profile.on_cpu 的 HotSpot 模式只允许 BCC 返回
+			 * ELF/SO/native 符号。native-only cache 正常不会装入
+			 * perf-map；这里继续精确拒绝标准 perf-map module，防止旧
+			 * cache 或未启用链接包装的异常调用混用两个 Java 符号源。
+			 */
+			if (ret == 0 && p->is_java &&
+			    p->jvm_kind == JAVA_TARGET_JVM_HOTSPOT &&
+			    java_hotspot_symbolizer_enabled() &&
+			    symbol_module_is_perf_map(sym->module)) {
+				/* A successful demangling may own memory even though this
+				 * result is rejected. Return immediately as a true miss so
+				 * the generic module-placeholder fallback cannot emit the
+				 * perf-map path either. */
+				bcc_symbol_free_demangle_name(sym);
+				pthread_mutex_unlock(&p->mutex);
+				return -1;
+			}
 			if (ret == 0) {
 				*sym_ptr = proc_symbol_name_fetch(pid, sym);
 				if (p->is_java) {
@@ -377,8 +602,8 @@ static inline int symcache_resolve(pid_t pid, void *resolver, u64 address,
 				int len = strlen(format_str);
 				*sym_ptr =
 				    create_symbol_str(len, format_str, "");
-				mark_unknown = p->is_java
-				    && strstr(format_str, "perf-") != NULL;
+				mark_unknown = p->is_java && !native_only &&
+					symbol_module_is_perf_map(sym->module);
 			}
 			pthread_mutex_unlock(&p->mutex);
 
@@ -407,16 +632,57 @@ static char *resolve_addr(struct bpf_tracer *t, pid_t pid, bool is_start_idx,
 	ASSERT(pid >= 0);
 
 	int len = 0;
+	int ret = -1;
 	char *ptr = NULL;
+	struct symbolizer_proc_info *proc = info_p;
+	hotspot_pc_symbolizer_t *hotspot_symbolizer = NULL;
+	bool hotspot_code_cache = false;
+	/*
+	 * true 表示 ptr 已经是 HotSpot formatter 生成的 folded-stack 子串，
+	 * 其中分号是有意保留的 inline frame 边界，而不是符号名内容。
+	 */
+	bool hotspot_folded_frames = false;
 	char format_str[32];
 	struct bcc_symbol sym;
+	void *resolver;
+
 	memset(&sym, 0, sizeof(sym));
-	void *resolver = get_symbol_cache(pid, is_create);
+
+	/*
+	 * HotSpot 句柄先独立懒创建。范围判断只读取句柄内初始化时保存的
+	 * CodeHeap [start, end)，不加锁、不读取目标进程内存。JIT PC 直接
+	 * 进入 CodeCache 解析，即使解析失败也不能回退到 BCC/perf-map。
+	 */
+	if (pid != 0 && proc != NULL) {
+		hotspot_symbolizer = get_hotspot_symbolizer(proc, is_create);
+		if (hotspot_symbolizer != NULL)
+			hotspot_code_cache = hotspot_pc_is_in_code_cache(
+				hotspot_symbolizer, address);
+	}
+	if (hotspot_code_cache) {
+		ptr = hotspot_symbolize_address(hotspot_symbolizer, address);
+		if (ptr != NULL) {
+			ret = 0;
+			hotspot_folded_frames = true;
+			goto normalize_symbol;
+		}
+		goto resolver_err;
+	}
+
+	/* 只有确认不是 CodeCache 的 PC 才会创建和查询 BCC native cache。 */
+	resolver = get_symbol_cache(pid, is_create);
 	if (resolver == NULL)
 		goto resolver_err;
 
-	int ret = symcache_resolve(pid, resolver, address, &sym, info_p, &ptr);
-	if (ret == 0 && ptr) {
+	ret = symcache_resolve(pid, resolver, address, &sym, info_p, &ptr);
+
+normalize_symbol:
+	/*
+	 * BCC 返回的普通符号名中，分号只能属于名字内容，需要替换成冒号以免破坏
+	 * folded stack。HotSpot formatter 已经转义每一帧内容中的分号，剩余分号
+	 * 全部是合法的 inline frame 分隔符，所以 HotSpot 结果必须跳过这一步。
+	 */
+	if (ret == 0 && ptr && !hotspot_folded_frames) {
 		char *p = ptr;
 		/*
 		 * If the parsed string contains a semicolon (';'), replace

@@ -565,6 +565,9 @@ impl Default for GolangSpecific {
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Java {
+    /// Whether to enable agentless, out-of-process HotSpot JIT symbolization
+    /// by reading the target JVM's CodeCache and metadata.
+    pub hotspot_symbolizer_enabled: bool,
     #[serde(with = "humantime_serde")]
     pub refresh_defer_duration: Duration,
 }
@@ -572,6 +575,7 @@ pub struct Java {
 impl Default for Java {
     fn default() -> Self {
         Self {
+            hotspot_symbolizer_enabled: false,
             refresh_defer_duration: Duration::from_secs(60),
         }
     }

@@ -1259,6 +1259,15 @@ impl EbpfCollector {
             return Err(Error::EbpfInitError);
         }
 
+        /*
+         * Java process classification is initialized with the socket tracer's
+         * process cache. Hand off this cold-start setting before that cache can
+         * receive entries; false therefore preserves v6.6's comm-only behavior.
+         */
+        ebpf::set_java_hotspot_symbolizer_enabled(
+            config.symbol_table.java.hotspot_symbolizer_enabled,
+        );
+
         if ebpf::running_socket_tracer(
             Self::ebpf_l7_callback,                              /* 回调接口 rust -> C */
             config.ebpf.tunning.userspace_worker_threads as i32, /* 工作线程数，是指用户态有多少线程参与数据处理 */

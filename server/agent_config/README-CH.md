@@ -2379,6 +2379,42 @@ inputs:
 
 #### Java {#inputs.proc.symbol_table.java}
 
+##### 无 Agent HotSpot JIT 符号化 {#inputs.proc.symbol_table.java.hotspot_symbolizer_enabled}
+
+**标签**:
+
+<mark>agent_restart</mark>
+
+**FQCN**:
+
+`inputs.proc.symbol_table.java.hotspot_symbolizer_enabled`
+
+**默认值**:
+```yaml
+inputs:
+  proc:
+    symbol_table:
+      java:
+        hotspot_symbolizer_enabled: false
+```
+
+**模式**:
+| Key  | Value                        |
+| ---- | ---------------------------- |
+| Type | bool |
+
+**详细描述**:
+
+开启后，deepflow-agent 通过在目标 HotSpot JVM 进程外读取其 CodeCache 和元数据，对 Unknown PC
+进行 JIT 符号化；该功能属于进程外 HotSpot JIT 符号化。可执行文件和共享库等 Native 符号仍由 BCC
+符号缓存解析，但不会加载其中的合成 perf-map 模块。对 HotSpot 进程，这条路径不会请求注入 Java
+Agent，也不会创建、读取或删除 `perf-<pid>.map` 和 `perf-<pid>.log`。OpenJ9 仍使用原有的
+Java Agent/perf-map 路径。
+
+关闭时保留 v6.6 原路径：未解析的 Java 地址设置 `unknown_syms_found`，经过配置的延迟窗口后触发
+Java Agent 收集，并从公开 perf-map/perf-log 文件刷新 BCC 缓存；该旧路径仍保持原有文件生命周期。
+为兼容升级，本配置默认关闭。该配置为冷启动配置，修改后需要重启 deepflow-agent 才能生效。
+
 ##### 刷新延迟时长 {#inputs.proc.symbol_table.java.refresh_defer_duration}
 
 **标签**:
@@ -5533,16 +5569,17 @@ Agent 可同时分配的进程缓存对象最大数量，包括活动的 proc-in
 回收链表中等待释放的对象。
 
 retired 对象在引用计数归零前仍占用一个条目，但其 BCC 符号缓存会被独立
-摘除并回收。因此，滞后引用通常只会保留 proc-info 对象及其可直接核算的
-数据，不会长期保留大块符号缓存。
+摘除并回收。无 Agent HotSpot symbolizer 必须保留到 retired 对象的所有
+使用者释放引用，因此滞后引用仍可能保留其 JIT LRU。
 
 合法范围为 1,024～262,144 个条目，默认值为 65,536。
-在 x86_64 上，每个 proc-info 结构体当前约占 240 字节。
-在整个可配置范围内，这些结构体约占 240 KiB～60 MiB（默认值约 15 MiB）。
+在 x86_64 上，每个 proc-info 结构体当前约占 272 字节。
+在整个可配置范围内，这些结构体约占 272 KiB～68 MiB（默认值约 17 MiB）。
 如果所有对象都处于活动状态，原始 hash KV 还会增加约 16 KiB～4 MiB
-（默认值约 1 MiB），两者基础占用合计约 256 KiB～64 MiB。实际内存可能
+（默认值约 1 MiB），两者基础占用合计约 288 KiB～72 MiB。实际内存可能
 明显更高，因为该估算不包括线程名 vector、BCC 符号缓存、分配器开销、
-hash bucket 分配、扩容和碎片，以及共享 mount cache 数据。
+hash bucket 分配、扩容和碎片，以及共享 mount cache 数据。启用无 Agent
+HotSpot 符号化时，每个 JVM 最多约 64 MiB 的 Rust JIT LRU 预算也不计入。
 
 达到上限后，Agent 会跳过创建新的 proc-info 对象。已有条目仍可继续查询、
 删除和回收，不会影响目标进程运行。
