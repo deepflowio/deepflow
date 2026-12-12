@@ -427,6 +427,7 @@ struct bpf_tracer *setup_bpf_tracer(const char *name,
 	if (bt->create_cb != NULL) {
 		ret = bt->create_cb(bt);
 		if (ret != ETR_OK) {
+			clib_mem_free((void *)bt->lock);
 			free_bpf_tracer(bt);
 			bt = NULL;
 		}
