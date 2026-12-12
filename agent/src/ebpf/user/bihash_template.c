@@ -900,7 +900,12 @@ int BV(clib_bihash_init2) (BVT(clib_bihash_init2_args) * a) {
 
 	h->alloc_lock[0] = 0;
 
-	return BV(clib_bihash_instantiate) (h);
+	int ret = BV(clib_bihash_instantiate) (h);
+	if (ret != 0) {
+		clib_mem_free((void *)h->alloc_lock);
+		h->alloc_lock = NULL;
+	}
+	return ret;
 }
 
 int BV(clib_bihash_init)
