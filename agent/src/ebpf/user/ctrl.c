@@ -27,6 +27,14 @@ static inline int judge_id_betw(sockoptid_t num, sockoptid_t min,
 	return ((num <= max) && (num >= min));
 }
 
+static inline int sockopt_ranges_overlap(sockoptid_t first_min,
+					 sockoptid_t first_max,
+					 sockoptid_t second_min,
+					 sockoptid_t second_max)
+{
+	return first_min <= second_max && second_min <= first_max;
+}
+
 static inline int sockopts_exist(struct tracer_sockopts *sockopts)
 {
 	struct tracer_sockopts *skopt;
@@ -34,18 +42,18 @@ static inline int sockopts_exist(struct tracer_sockopts *sockopts)
 		return 0;
 
 	list_for_each_entry(skopt, &sockopt_list, list) {
-		if (judge_id_betw
-		    (sockopts->set_opt_min, skopt->set_opt_min,
-		     skopt->set_opt_max)
-		    || judge_id_betw(sockopts->set_opt_max, skopt->set_opt_min,
-				     skopt->set_opt_max)) {
+		if (sockopts->set != NULL && skopt->set != NULL &&
+		    sockopt_ranges_overlap(sockopts->set_opt_min,
+					   sockopts->set_opt_max,
+					   skopt->set_opt_min,
+					   skopt->set_opt_max)) {
 			return 1;
 		}
-		if (judge_id_betw
-		    (sockopts->get_opt_min, skopt->get_opt_min,
-		     skopt->get_opt_max)
-		    || judge_id_betw(sockopts->get_opt_max, skopt->get_opt_min,
-				     skopt->get_opt_max)) {
+		if (sockopts->get != NULL && skopt->get != NULL &&
+		    sockopt_ranges_overlap(sockopts->get_opt_min,
+					   sockopts->get_opt_max,
+					   skopt->get_opt_min,
+					   skopt->get_opt_max)) {
 			return 1;
 		}
 	}
@@ -254,7 +262,7 @@ static struct tracer_sockopts *sockopts_get(struct tracer_sock_msg *msg)
 	switch (msg->type) {
 	case SOCKOPT_GET:
 		list_for_each_entry(skopt, &sockopt_list, list) {
-			if (judge_id_betw
+			if (skopt->get != NULL && judge_id_betw
 			    (msg->id, skopt->get_opt_min, skopt->get_opt_max)) {
 				if (unlikely(skopt->version != msg->version)) {
 					ebpf_warning
@@ -269,7 +277,7 @@ static struct tracer_sockopts *sockopts_get(struct tracer_sock_msg *msg)
 		break;
 	case SOCKOPT_SET:
 		list_for_each_entry(skopt, &sockopt_list, list) {
-			if (judge_id_betw
+			if (skopt->set != NULL && judge_id_betw
 			    (msg->id, skopt->set_opt_min, skopt->set_opt_max)) {
 				if (unlikely(skopt->version != msg->version)) {
 					ebpf_warning
