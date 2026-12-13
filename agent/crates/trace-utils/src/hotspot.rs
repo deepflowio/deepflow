@@ -1074,7 +1074,6 @@ fn parse_java_type(signature: &str) -> Option<(String, usize)> {
     Some((name, consumed))
 }
 
-
 fn find_libjvm_mapping(pid: u32) -> Result<LibJvmMapping> {
     let maps_path = format!("/proc/{pid}/maps");
     let maps = fs::read_to_string(&maps_path)

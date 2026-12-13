@@ -201,5 +201,4 @@ impl RemoteMemory {
     pub fn read_u8(&self, address: u64) -> Result<u8> {
         unsafe { self.read_value::<u8>(address) }
     }
-
 }
