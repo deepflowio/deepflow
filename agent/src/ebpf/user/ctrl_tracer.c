@@ -1231,6 +1231,21 @@ static int cpdbg_do_cmd(struct df_bpf_obj *obj, df_bpf_cmd_t cmd,
 	return ETR_OK;
 }
 
+static void print_profiler_unwind_fallback(void)
+{
+	char *message = NULL;
+	size_t size = 0;
+	int err = df_bpf_getsockopt(SOCKOPT_GET_PROFILER_UNWIND_STATUS, NULL, 0,
+				    (void **)&message, &size);
+	if (err || size == 0)
+		return;
+	if (message && message[size - 1] == '\0')
+		fputs(message, stdout);
+	else
+		fprintf(stderr, "Invalid profiler unwind status response.\n");
+	df_bpf_sockopt_msg_free(message);
+}
+
 static int tracer_do_cmd(struct df_bpf_obj *obj, df_bpf_cmd_t cmd,
 			 struct df_bpf_conf *conf)
 {
@@ -1258,6 +1273,7 @@ static int tracer_do_cmd(struct df_bpf_obj *obj, df_bpf_cmd_t cmd,
 			tracer_dump(&array->tracers[i]);
 
 		df_bpf_sockopt_msg_free(array);
+		print_profiler_unwind_fallback();
 		return ETR_OK;
 	default:
 		return ETR_NOTSUPP;

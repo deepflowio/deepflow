@@ -12,6 +12,14 @@ Currently support `x86_64` and `arm64` architectures.
 
 - [进程外 HotSpot JIT 符号化用户手册](docs/agentless-hotspot-jit-symbolization-user-guide.md)
 
+# Continuous Profiling
+
+On startup, the profiler checks for the Linux `copy_from_user_nofault()` regression.
+If the kernel is affected or the check cannot establish that it is safe,
+`continuous-profiler-common` keeps ordinary On-CPU stack sampling enabled when
+configured and disables DWARF and Python unwinding. The agent log and
+`deepflow-ebpfctl tracer show` report the reason for the fallback.
+
 # Protocol Tracing
 
 Deepflow-agent deploys eBPF probes (kprobe/traceponit) on Linux syscalls. When application makes network-related syscalls, deepflow-agent's eBPF probes snoop the data.

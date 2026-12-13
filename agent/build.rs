@@ -90,7 +90,7 @@ fn set_build_info() -> Result<()> {
 //
 // rerun build script when one of the following file changes
 // - C source files, except for
-//   - generated bpf bytecode files (socket_trace_*.c / perf_profiler_*.c)
+//   - generated bpf bytecode files (socket_trace_*.c / perf_profiler_*.c / kernel_maccess_check_bpf.c)
 //   - java agent so files and jattach bin
 // - Header files
 // - `src/ebpf/mod.rs` (to exlude rust sources in `samples` folder)
@@ -113,7 +113,9 @@ fn set_libtrace_rerun_files() -> Result<()> {
                             return false;
                         }
                         match name {
-                            "deepflow_jattach_bin.c" | "deepflow_ebpfctl_bin.c" => return false,
+                            "deepflow_jattach_bin.c"
+                            | "deepflow_ebpfctl_bin.c"
+                            | "kernel_maccess_check_bpf.c" => return false,
                             _ => (),
                         }
                         return true;
