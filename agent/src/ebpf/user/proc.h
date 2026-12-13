@@ -159,6 +159,8 @@ struct symbolizer_proc_info {
 	bool jvm_kind_scan_succeeded;
 	/* Number of delayed complete scans that still found no JVM library. */
 	u8 jvm_kind_unknown_scan_retries;
+	/* Whether the UNKNOWN retry exhaustion warning has been emitted. */
+	bool jvm_kind_unknown_scan_exhausted_logged;
 	/* Determine if the Java symbol file generation has been added to tasks list. */
 	bool add_task_list;
 	/* Have a new perf map file ? */

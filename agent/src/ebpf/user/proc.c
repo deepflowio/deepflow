@@ -248,8 +248,16 @@ static u64 java_target_jvm_success_retry_after(
 		p->jvm_kind_unknown_scan_retries++;
 
 	if (p->jvm_kind_unknown_scan_retries >=
-	    JAVA_TARGET_JVM_UNKNOWN_SCAN_MAX_RETRIES)
+	    JAVA_TARGET_JVM_UNKNOWN_SCAN_MAX_RETRIES) {
+		if (!p->jvm_kind_unknown_scan_exhausted_logged) {
+			ebpf_warning(
+				"Process remains UNKNOWN after %u JVM checks, pid=%d; "
+				"a JVM loaded later may not be detected.\n",
+				JAVA_TARGET_JVM_UNKNOWN_SCAN_MAX_RETRIES, p->pid);
+			p->jvm_kind_unknown_scan_exhausted_logged = true;
+		}
 		return 0;
+	}
 	return current_sys_time_secs() + JAVA_TARGET_JVM_SCAN_RETRY_SECS;
 }
 
@@ -1615,8 +1623,11 @@ get_hotspot_symbolizer(struct symbolizer_proc_info *p, bool create)
 
 	new_symbolizer = hotspot_pc_symbolizer_create((uint32_t)pid);
 	if (new_symbolizer == NULL)
-		ebpf_warning("Create HotSpot JIT symbolizer failed, pid=%d; will not retry.\n",
-			     pid);
+		ebpf_warning(
+			"Create HotSpot JIT symbolizer failed, pid=%d; JVM may still be "
+			"initializing or CodeCache is unavailable, JIT frames may remain "
+			"unresolved and will not retry.\n",
+			pid);
 
 	/* Keep the global nesting order used by symbols_cache_update():
 	 * p->lock -> p->mutex. The expensive constructor remains outside both. */
