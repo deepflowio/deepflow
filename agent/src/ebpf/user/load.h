@@ -127,6 +127,7 @@ struct ebpf_object {
 	struct btf *btf;
 	struct btf_ext *btf_ext;
 	struct btf *btf_vmlinux;
+	bool skip_vmlinux_btf; /* 仅供无需内核 BTF 的临时探针使用。 */
 };
 
 struct ebpf_object *ebpf_open_buffer(const void *buf, size_t buf_sz,
