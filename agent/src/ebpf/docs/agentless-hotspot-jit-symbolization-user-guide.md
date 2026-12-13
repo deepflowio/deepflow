@@ -78,7 +78,7 @@ eBPF bpf_get_stackid() 采集用户态调用栈 PC
 | 英文名称 | Agentless HotSpot JIT Symbolization |
 | 配置路径 | `inputs.proc.symbol_table.java.hotspot_symbolizer_enabled` |
 | 类型 | `bool` |
-| 默认值 | `false` |
+| 默认值 | `true` |
 | 生效方式 | 重启 deepflow-agent |
 
 ### 4.2 最小配置示例

@@ -2395,7 +2395,7 @@ inputs:
   proc:
     symbol_table:
       java:
-        hotspot_symbolizer_enabled: false
+        hotspot_symbolizer_enabled: true
 ```
 
 **模式**:

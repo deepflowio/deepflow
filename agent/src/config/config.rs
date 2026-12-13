@@ -575,7 +575,7 @@ pub struct Java {
 impl Default for Java {
     fn default() -> Self {
         Self {
-            hotspot_symbolizer_enabled: false,
+            hotspot_symbolizer_enabled: true,
             refresh_defer_duration: Duration::from_secs(60),
         }
     }
