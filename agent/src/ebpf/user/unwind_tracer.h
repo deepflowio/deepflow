@@ -38,6 +38,7 @@ void unwind_process_exit(int pid);
 void unwind_process_reload();
 
 // Configuration related functions
+bool dwarf_available(void);
 bool get_dwarf_enabled(void);
 int get_dwarf_process_map_size(void);
 int get_dwarf_shard_map_size(void);

@@ -44,6 +44,7 @@
 #include "mem.h"
 #include "socket.h"
 #include "unwind_tracer.h"
+#include "kernel_maccess.h"
 #include "extended/extended.h"
 #include "profile/perf_profiler.h"
 
@@ -1939,6 +1940,44 @@ static struct tracer_sockopts match_pids_sockopts = {
 	.set = match_pids_sockopt_set,
 };
 
+static int profiler_unwind_status_sockopt_get(sockoptid_t opt, const void *conf,
+					     size_t size, void **out, size_t *outsize)
+{
+	struct kernel_maccess_result result;
+	char *message;
+	int len;
+
+	(void)conf;
+	if (opt != SOCKOPT_GET_PROFILER_UNWIND_STATUS || size || !out || !outsize)
+		return ETR_INVAL;
+	*out = NULL;
+	*outsize = 0;
+	if (!kernel_maccess_get_runtime_result(&result) ||
+	    kernel_maccess_allows_enhanced_unwind(&result))
+		return ETR_OK;
+
+	len = asprintf(&message,
+		       "Enhanced stack unwinding: disabled (continuous-profiler-common)\n"
+		       "  Kernel maccess check: %s (%s)\n"
+		       "  Upstream Linux fix: " KERNEL_MACCESS_FIX_URL "\n"
+		       "  DWARF configured: %s\n",
+		       kernel_maccess_status_string(result.status),
+		       kernel_maccess_reason_string(result.reason),
+		       get_dwarf_enabled() ? "enabled" : "disabled");
+	if (len < 0)
+		return ETR_NOMEM;
+	*out = message;
+	*outsize = (size_t)len + 1;
+	return ETR_OK;
+}
+
+static struct tracer_sockopts profiler_unwind_status_sockopts = {
+	.version = SOCKOPT_VERSION,
+	.get_opt_min = SOCKOPT_GET_PROFILER_UNWIND_STATUS,
+	.get_opt_max = SOCKOPT_GET_PROFILER_UNWIND_STATUS,
+	.get = profiler_unwind_status_sockopt_get,
+};
+
 int enable_ebpf_protocol(int protocol)
 {
 	if (protocol < PROTO_NUM) {
@@ -2382,6 +2421,8 @@ int bpf_tracer_init(const char *log_file, bool is_stdout)
 		return err;
 
 	if ((err = sockopt_register(&match_pids_sockopts)) != ETR_OK)
+		return err;
+	if ((err = sockopt_register(&profiler_unwind_status_sockopts)) != ETR_OK)
 		return err;
 
 	err = pthread_create(&ctrl_pthread, NULL, (void *)&ctrl_main, NULL);
