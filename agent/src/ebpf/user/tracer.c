@@ -2079,7 +2079,7 @@ static void init_thread_ids(void)
 
 static int print_match_pids_kvp_cb(pids_match_hash_kv * kv, void *arg)
 {
-	ebpf_info("  PID %lu flags 0x%lx (%s %s %s %s %s %s %s)\n",
+	ebpf_info("  PID %lu flags 0x%lx (%s %s %s %s %s %s)\n",
 		  kv->key, kv->value,
 		  (kv->value & FEATURE_FLAG_UPROBE_GOLANG_SYMBOL) ? "GOSYMBOL"
 		  : "",
@@ -2087,7 +2087,7 @@ static int print_match_pids_kvp_cb(pids_match_hash_kv * kv, void *arg)
 		  (kv->value & FEATURE_FLAG_UPROBE_OPENSSL) ? "OPENSSL" : "",
 		  (kv->value & FEATURE_FLAG_PROFILE_ONCPU) ? "ONCPU" : "",
 		  (kv->value & FEATURE_FLAG_PROFILE_OFFCPU) ? "OFFCPU" : "",
-		  (kv->value & FEATURE_FLAG_PROFILE_MEMORY) ? "OFFCPU" : "");
+		  (kv->value & FEATURE_FLAG_PROFILE_MEMORY) ? "MEMORY" : "");
 	return BIHASH_WALK_CONTINUE;
 }
 
