@@ -173,6 +173,7 @@ fn set_build_libtrace() -> Result<()> {
 
 fn set_linkage() -> Result<()> {
     let target_env = env::var("CARGO_CFG_TARGET_ENV")?;
+    let target_arch = env::var("CARGO_CFG_TARGET_ARCH")?;
     if target_env.as_str() == "musl" {
         #[cfg(target_arch = "x86_64")]
         println!("cargo:rustc-link-search=native=/usr/x86_64-linux-musl/lib64");
@@ -183,6 +184,13 @@ fn set_linkage() -> Result<()> {
     println!("cargo:rustc-link-search=native=/usr/lib");
     println!("cargo:rustc-link-search=native=/usr/lib64");
 
+    // BCC exposes no option for excluding perf-<pid>.map from one ProcSyms
+    // instance. libtrace scopes this wrapper with thread-local state so only
+    // the native side of Agentless HotSpot JIT symbolization is filtered.
+    // aarch64-musl excludes the BCC-backed implementation from libtrace.
+    if !(target_env.as_str() == "musl" && target_arch.as_str() == "aarch64") {
+        println!("cargo:rustc-link-arg=-Wl,--wrap=bcc_is_valid_perf_map");
+    }
     println!("cargo:rustc-link-lib=static=GoReSym");
 
     #[cfg(target_arch = "x86_64")]

@@ -50,7 +50,15 @@ sort_by = "Name"
 usize_is_size_t = true
 
 [export]
-include = ["ProcessShardList", "UnwindEntryShard", "PythonUnwindInfo", "PythonOffsets"]
+include = [
+  "ProcessShardList",
+  "UnwindEntryShard",
+  "PythonUnwindInfo",
+  "PythonOffsets",
+  "HotspotPcSymbolizer",
+  "HotspotSymbolFrame",
+  "HotspotSymbolizeStatus",
+]
 exclude = ["bpf_update_elem", "bpf_delete_elem", "BPF_ANY"]
 item_types = []
 renaming_overrides_prefixing = false
@@ -61,6 +69,9 @@ ProcessShardList = "process_shard_list_t"
 UnwindEntry = "unwind_entry_t"
 UnwindEntryShard = "unwind_entry_shard_t"
 UnwindTable = "unwind_table_t"
+HotspotPcSymbolizer = "hotspot_pc_symbolizer_t"
+HotspotSymbolFrame = "hotspot_symbol_frame_t"
+HotspotSymbolizeStatus = "hotspot_symbolize_status_t"
 PyCframe = "py_cframe_t"
 PyCodeObject = "py_code_object_t"
 PyFrameObject = "py_frame_object_t"

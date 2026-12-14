@@ -85,7 +85,7 @@ BCC symbol cache 均在这个 arena 之外分配。因此不能把 2 GiB bihash 
 当前 x86_64 编译结果为：
 
 ```text
-sizeof(struct symbolizer_proc_info) = 240 bytes
+sizeof(struct symbolizer_proc_info) = 272 bytes
 ```
 
 这是版本和架构相关的值，实施后应在目标架构构建中再次核对。实际内存还包括：
@@ -98,7 +98,9 @@ sizeof(struct symbolizer_proc_info) = 240 bytes
 
 BCC symbol cache 主要由活动对象持有。对象进入 retired list 后，reaper 会尝试将其独立摘除
 和释放；如果 resolver 当时正在被使用，本轮通过 `pthread_mutex_trylock()` 跳过，后续扫描
-继续重试。
+继续重试。HotSpot symbolizer 不能这样提前摘除，因为仍持有 `use` 引用的 stringifier 可能
+正在无锁使用其句柄；它会保留到引用归零并释放整个 proc-info，因此滞后引用也可能继续保留
+该 JVM 最多约 64 MiB 的 JIT LRU 预算。
 
 ### 3.4 已有活动数量统计
 
@@ -302,8 +304,8 @@ inputs:
       # Default: 65536
       # Unit: entries
       #
-      # On x86_64, the current base size of one proc-info object is 240 bytes.
-      # At the default limit, all proc-info structures occupy about 15 MiB.
+      # On x86_64, the current base size of one proc-info object is 272 bytes.
+      # At the default limit, all proc-info structures occupy about 17 MiB.
       # If all entries are active, raw hash KVs add about 1 MiB.
       #
       # Actual memory usage can be significantly higher. The estimate excludes
@@ -322,7 +324,7 @@ inputs:
 对于当前 x86_64 构建：
 
 ```text
-每个 symbolizer_proc_info = 240 bytes
+每个 symbolizer_proc_info = 272 bytes
 每个活动 hash KV          = 16 bytes
 ```
 
@@ -330,9 +332,9 @@ inputs:
 
 | 配置值 | Proc Cache 结构体 | 活动 hash KV 原始大小 | 两者合计约值 |
 | ---: | ---: | ---: | ---: |
-| 1,024 | 0.23 MiB | 0.02 MiB | 0.25 MiB |
-| 65,536 | 15 MiB | 1 MiB | 16 MiB |
-| 262,144 | 60 MiB | 4 MiB | 64 MiB |
+| 1,024 | 0.27 MiB | 0.02 MiB | 0.28 MiB |
+| 65,536 | 17 MiB | 1 MiB | 18 MiB |
+| 262,144 | 68 MiB | 4 MiB | 72 MiB |
 
 表中的 hash KV 列假设所有对象均为 ACTIVE。RETIRED 对象已经不占用活动 hash KV，但仍占用
 Proc Cache 结构体及其动态资源。
@@ -352,6 +354,7 @@ Proc Cache 结构体及其动态资源。
 - bihash 扩容、working copy 和碎片；
 - 共享 mount cache；
 - Java symbol 生成任务和文件相关资源。
+- 启用无 Agent HotSpot 符号化时，每个 JVM 最多约 64 MiB 的 Rust JIT LRU 缓存预算。
 
 因此 `proc_cache_max_entries` 是对象数量安全阀，不是 Agent 总 RSS 的精确内存预算。如果后续
 需要严格限制符号内存，应为 BCC symbol cache 单独设计数量或内存预算。
@@ -741,13 +744,15 @@ sizeof(struct symbolizer_proc_info) + vec_mem_size(p->thread_names)
 
 ```text
 BCC symbol-cache internals
+agentless HotSpot JIT LRU (up to about 64 MiB per JVM)
 allocator overhead
 hash expansion and fragmentation
 shared mount-cache memory
 ```
 
 对于 retired 对象，BCC symbol cache 会被 reaper 独立回收，但采集统计时仍可能存在一个尚未
-摘除的短暂窗口。因此该数值始终只表示“可直接核算的内存”，不能当作精确 RSS。
+摘除的短暂窗口。HotSpot symbolizer 则必须保留到 `use` 引用归零，滞后引用可能继续保留其
+JIT LRU。因此该数值始终只表示“可直接核算的内存”，不能当作精确 RSS。
 
 ## 14. 运行时指标
 

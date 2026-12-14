@@ -355,9 +355,17 @@ static int create_profiler(struct bpf_tracer *tracer)
 	if (tracer_bpf_load(tracer))
 		return ETR_LOAD;
 
-	/* clear old perf files */
-	exec_command("/usr/bin/rm -rf /tmp/perf-*.map", "", NULL, 0);
-	exec_command("/usr/bin/rm -rf /tmp/perf-*.log", "", NULL, 0);
+	/*
+	 * Preserve v6.6's legacy startup cleanup when the old Java Agent path is
+	 * selected. Agentless HotSpot mode must not delete public perf-map files:
+	 * they may belong to another profiler, and its native-only BCC cache does
+	 * not read them. OpenJ9's legacy collector still clears its own PID files
+	 * immediately before collecting fresh symbols.
+	 */
+	if (!java_hotspot_symbolizer_enabled()) {
+		exec_command("/usr/bin/rm -rf /tmp/perf-*.map", "", NULL, 0);
+		exec_command("/usr/bin/rm -rf /tmp/perf-*.log", "", NULL, 0);
+	}
 
 	ret =
 	    create_work_thread("java_update", &java_syms_update_thread,

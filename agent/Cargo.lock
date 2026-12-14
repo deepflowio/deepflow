@@ -4770,6 +4770,7 @@ dependencies = [
  "gimli 0.31.0",
  "libc",
  "log 0.4.22",
+ "lru",
  "nix 0.29.0",
  "object 0.36.3",
  "procfs 0.16.0",
