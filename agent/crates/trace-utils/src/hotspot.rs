@@ -60,6 +60,35 @@ const MAX_JIT_CACHE_BYTES: usize = 64 * 1024 * 1024;
 // observable here; MAX_JIT_CACHE_BYTES is not an RSS guarantee.
 const LRU_ENTRY_OVERHEAD: usize = 16 * size_of::<usize>();
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HotspotJitCacheStats {
+    pub entries: u64,
+    /// Bytes charged against the JIT caches' eviction budgets.
+    pub budget_bytes: u64,
+}
+
+static JIT_CACHE_TOTALS: Mutex<HotspotJitCacheStats> = Mutex::new(HotspotJitCacheStats {
+    entries: 0,
+    budget_bytes: 0,
+});
+
+pub fn hotspot_jit_cache_stats() -> HotspotJitCacheStats {
+    *JIT_CACHE_TOTALS.lock().unwrap()
+}
+
+impl HotspotJitCacheStats {
+    fn publish(&mut self, current: Self) {
+        if *self == current {
+            return;
+        }
+
+        let mut totals = JIT_CACHE_TOTALS.lock().unwrap();
+        totals.entries = totals.entries - self.entries + current.entries;
+        totals.budget_bytes = totals.budget_bytes - self.budget_bytes + current.budget_bytes;
+        *self = current;
+    }
+}
+
 /// Maximum bytes, including the trailing NUL, returned for a Java method name.
 pub const HOTSPOT_SYMBOL_NAME_CAPACITY: usize = 512;
 /// Maximum bytes, including the trailing NUL, returned for a source file name.
@@ -419,7 +448,10 @@ pub unsafe extern "C" fn hotspot_symbolize_pc(
                 "HotSpot symbolizer lock is poisoned",
             )
         })?;
-        inner.symbolize_pc(pc)
+        // Publish after the transaction, when any entry temporarily taken from
+        // the LRU has been put back or discarded.
+        let symbolization = PublishJitCacheStatsOnDrop(&mut inner);
+        symbolization.0.symbolize_pc(pc)
     }));
 
     match result {
@@ -502,6 +534,7 @@ struct JitCache {
     bytes: usize,
     max_bytes: usize,
     max_entries: usize,
+    published_stats: HotspotJitCacheStats,
 }
 
 impl JitCache {
@@ -512,7 +545,15 @@ impl JitCache {
             bytes: 0,
             max_bytes,
             max_entries,
+            published_stats: HotspotJitCacheStats::default(),
         }
+    }
+
+    fn publish_stats(&mut self) {
+        self.published_stats.publish(HotspotJitCacheStats {
+            entries: self.entries.len() as u64,
+            budget_bytes: self.bytes as u64,
+        });
     }
 
     fn take(&mut self, address: u64) -> Option<JitEntry> {
@@ -555,6 +596,13 @@ impl JitCache {
     }
 }
 
+impl Drop for JitCache {
+    fn drop(&mut self) {
+        self.published_stats
+            .publish(HotspotJitCacheStats::default());
+    }
+}
+
 impl Default for JitCache {
     fn default() -> Self {
         Self::new(MAX_JIT_CACHE_ENTRIES, MAX_JIT_CACHE_BYTES)
@@ -568,6 +616,14 @@ struct PcSymbolizer {
     heaps: Vec<HeapRange>,
     nmethod_buffer: Box<[u8]>,
     jit_cache: JitCache,
+}
+
+struct PublishJitCacheStatsOnDrop<'a>(&'a mut PcSymbolizer);
+
+impl Drop for PublishJitCacheStatsOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.jit_cache.publish_stats();
+    }
 }
 
 impl PcSymbolizer {
@@ -2787,4 +2843,97 @@ fn find_scope_decode_offset(
         index += pc_desc.size;
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn jit_entry(metadata_size: usize) -> JitEntry {
+        let region = RemoteRegion {
+            address: 0,
+            length: 0,
+        };
+        JitEntry {
+            fingerprint: NmethodFingerprint {
+                nmethod: 0,
+                compile_id: 0,
+                entry_bci: None,
+                name_pointer: 0,
+                method_pointer: 0,
+                code_start: 0,
+                code_end: 0,
+                blob_size: None,
+                data: JitDataLayout {
+                    metadata: region,
+                    scopes_data: region,
+                    scopes_pcs: region,
+                },
+            },
+            root_method: Arc::new(MethodInfo {
+                source_file: Arc::from(""),
+                function_name: Arc::from(""),
+                bytecode_size: 0,
+                _start_line: 0,
+                line_table: Arc::from([]),
+            }),
+            cache: GenerationCache::default(),
+            metadata: vec![0; metadata_size].into_boxed_slice(),
+            scopes_data: Box::default(),
+            scopes_pcs: Box::default(),
+        }
+    }
+
+    #[test]
+    fn jit_cache_gauges_track_lifecycle() {
+        let mut first = JitCache::new(1, usize::MAX);
+        let mut second = JitCache::new(1, usize::MAX);
+
+        first.insert(1, jit_entry(10));
+        first.publish_stats();
+        assert_eq!(
+            hotspot_jit_cache_stats(),
+            HotspotJitCacheStats {
+                entries: 1,
+                budget_bytes: first.bytes as u64,
+            },
+        );
+
+        second.insert(2, jit_entry(20));
+        second.publish_stats();
+
+        let mut updated = first.take(1).unwrap();
+        updated.metadata = vec![0; 30].into_boxed_slice();
+        first.insert(1, updated);
+        first.publish_stats();
+        assert_eq!(
+            hotspot_jit_cache_stats(),
+            HotspotJitCacheStats {
+                entries: 2,
+                budget_bytes: (first.bytes + second.bytes) as u64,
+            },
+        );
+
+        first.insert(3, jit_entry(40));
+        first.publish_stats();
+        assert!(!first.entries.contains(&1));
+        assert_eq!(
+            hotspot_jit_cache_stats(),
+            HotspotJitCacheStats {
+                entries: 2,
+                budget_bytes: (first.bytes + second.bytes) as u64,
+            },
+        );
+
+        drop(first);
+        assert_eq!(
+            hotspot_jit_cache_stats(),
+            HotspotJitCacheStats {
+                entries: 1,
+                budget_bytes: second.bytes as u64,
+            },
+        );
+        drop(second);
+        assert_eq!(hotspot_jit_cache_stats(), HotspotJitCacheStats::default());
+    }
 }

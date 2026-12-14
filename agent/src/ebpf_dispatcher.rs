@@ -55,6 +55,7 @@ use arc_swap::access::Access;
 use libc::{c_int, c_ulonglong, c_void};
 use log::{debug, error, info, warn};
 use thiserror::Error;
+use trace_utils::hotspot::hotspot_jit_cache_stats;
 use zstd::bulk::compress;
 
 use crate::common::ebpf::EbpfType;
@@ -246,6 +247,7 @@ impl OwnedCountable for SyncEbpfCounter {
         let get_token_failed = self.counter.get_token_failed.swap(0, Ordering::Relaxed);
         let time_backtrack_max = self.counter.time_backtrack_max.swap(0, Ordering::Relaxed);
         let ebpf_counter = unsafe { ebpf::socket_tracer_stats() };
+        let hotspot_stats = hotspot_jit_cache_stats();
 
         vec![
             (
@@ -372,6 +374,16 @@ impl OwnedCountable for SyncEbpfCounter {
                 "proc_exit_event_count",
                 CounterType::Counted,
                 CounterValue::Unsigned(ebpf_counter.proc_exit_event_count as u64),
+            ),
+            (
+                "hotspot_jit_cache_entries",
+                CounterType::Gauged,
+                CounterValue::Unsigned(hotspot_stats.entries),
+            ),
+            (
+                "hotspot_jit_cache_budget_bytes",
+                CounterType::Gauged,
+                CounterValue::Unsigned(hotspot_stats.budget_bytes),
             ),
             (
                 "proc_cache_active_count",
