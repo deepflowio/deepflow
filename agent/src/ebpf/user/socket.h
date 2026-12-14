@@ -227,6 +227,9 @@ struct socket_trace_stats {
 
 	/* clib_mem 已分配且尚未释放的字节数。 */
 	uint64_t clib_mem_in_use_bytes;
+
+	/* Total size of local perf maps for Java processes using BCC. */
+	uint64_t java_perf_map_file_bytes;
 };
 
 struct bpf_offset_param_array {

@@ -376,6 +376,11 @@ impl OwnedCountable for SyncEbpfCounter {
                 CounterValue::Unsigned(ebpf_counter.proc_exit_event_count as u64),
             ),
             (
+                "java_perf_map_file_bytes",
+                CounterType::Gauged,
+                CounterValue::Unsigned(ebpf_counter.java_perf_map_file_bytes),
+            ),
+            (
                 "hotspot_jit_cache_entries",
                 CounterType::Gauged,
                 CounterValue::Unsigned(hotspot_stats.entries),

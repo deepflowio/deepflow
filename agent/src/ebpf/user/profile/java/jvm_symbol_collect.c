@@ -1265,21 +1265,13 @@ static inline void switch_to_root_ns(int root_fd)
 	df_exit_ns(root_fd);
 }
 
-static inline i64 get_symbol_file_size(int pid)
+i64 get_local_symbol_file_sz(int pid)
 {
 	char path[PERF_PATH_SZ];
-	snprintf(path, sizeof(path), DF_AGENT_LOCAL_PATH_FMT ".map", pid);
-
-	if (access(path, F_OK)) {
-		return -1;
-	}
-
 	struct stat st;
-	if (stat(path, &st) == 0) {
-		return (i64) st.st_size;
-	}
 
-	return -1;
+	snprintf(path, sizeof(path), DF_AGENT_LOCAL_PATH_FMT ".map", pid);
+	return stat(path, &st) == 0 ? (i64)st.st_size : -1;
 }
 
 int target_symbol_file_access(int pid)
@@ -1288,11 +1280,6 @@ int target_symbol_file_access(int pid)
 	snprintf(path, sizeof(path), DF_AGENT_LOCAL_PATH_FMT ".map", pid);
 
 	return access(path, F_OK);
-}
-
-i64 get_local_symbol_file_sz(int pid)
-{
-	return get_symbol_file_size(pid);
 }
 
 // parse comma separated arguments

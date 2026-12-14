@@ -138,6 +138,7 @@ struct proc_cache_runtime_stats {
 	u64 rejected_total;
 	u64 reclaimed_total;
 	u64 oldest_wait_secs;
+	u64 java_perf_map_file_bytes;
 };
 
 struct symbolizer_proc_info {

@@ -507,6 +507,8 @@ pub struct SK_TRACE_STATS {
 
     // clib_mem 已分配且尚未释放的字节数。
     pub clib_mem_in_use_bytes: u64,
+
+    pub java_perf_map_file_bytes: u64,
 }
 
 #[repr(C)]

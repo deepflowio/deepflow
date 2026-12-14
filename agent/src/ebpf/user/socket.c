@@ -3596,6 +3596,7 @@ struct socket_trace_stats socket_tracer_stats(void)
 	stats.proc_cache_rejected_total = proc_cache_stats.rejected_total;
 	stats.proc_cache_reclaimed_total = proc_cache_stats.reclaimed_total;
 	stats.proc_cache_oldest_wait_secs = proc_cache_stats.oldest_wait_secs;
+	stats.java_perf_map_file_bytes = proc_cache_stats.java_perf_map_file_bytes;
 
 	return stats;
 }

@@ -549,7 +549,7 @@ symbol_caches_hash_t syms_cache_hash;
  * This is a small userspace grace-period scheme, not a complete RCU
  * implementation. Each known reader has a cache-line-separated slot so hot
  * paths do not contend on one global atomic counter. The mutex serializes
- * update-side search-and-delete and protects the infrequent full-table walk;
+ * hash writes and protects the infrequent full-table walks;
  * hot-path readers never take it.
  */
 #define PROC_CACHE_READER_SLOTS \
@@ -787,6 +787,68 @@ find_proc_info_and_get_ref(struct symbolizer_cache_kvp *kv)
 	return p;
 }
 
+/* The caller holds p->lock for the JVM classification. */
+static bool java_proc_uses_hotspot(const struct symbolizer_proc_info *p)
+{
+	return p->is_java && p->jvm_kind == JAVA_TARGET_JVM_HOTSPOT &&
+	    java_hotspot_symbolizer_enabled();
+}
+
+static int collect_bcc_proc_ref(symbol_caches_hash_kv *kv, void *arg)
+{
+	struct symbolizer_proc_info *p = (struct symbolizer_proc_info *)kv->value;
+	struct symbolizer_proc_info ***procs = arg;
+	int ret = VEC_OK;
+
+	if (p == NULL || symbolizer_proc_symcache_load(p) == NULL)
+		return BIHASH_WALK_CONTINUE;
+
+	vec_add1(*procs, p, ret);
+	if (ret != VEC_OK) {
+		ebpf_warning("Failed to collect all BCC processes for perf map stats.\n");
+		return BIHASH_WALK_STOP;
+	}
+	/* Keep the process cache entry alive after unlocking the hash. */
+	AO_INC(&p->use);
+	return BIHASH_WALK_CONTINUE;
+}
+
+static u64 collect_java_perf_map_file_bytes(void)
+{
+	struct symbolizer_proc_info **procs = NULL, **entry;
+	u64 total = 0;
+
+	pthread_mutex_lock(&syms_cache_update_lock);
+	if (enable_proc_info_cache())
+		symbol_caches_hash_foreach_key_value_pair(&syms_cache_hash,
+							  collect_bcc_proc_ref,
+							  &procs);
+	pthread_mutex_unlock(&syms_cache_update_lock);
+
+	vec_foreach(entry, procs) {
+		struct symbolizer_proc_info *p = *entry;
+		pid_t pid = p->pid;
+
+		symbolizer_proc_lock(p);
+		bool uses_perf_map = !symbolizer_proc_is_exit(p) && p->is_java &&
+		    symbolizer_proc_symcache_load(p) != NULL &&
+		    !java_proc_uses_hotspot(p);
+		u64 stime = p->stime;
+		symbolizer_proc_unlock(p);
+		AO_DEC(&p->use);
+
+		if (!uses_perf_map)
+			continue;
+
+		i64 size = get_local_symbol_file_sz(pid);
+		/* The PID in the snapshot may have exited or been reused. */
+		if (size > 0 && stime == get_process_starttime(pid))
+			total += (u64)size;
+	}
+	vec_free(procs);
+	return total;
+}
+
 static void destroy_proc_symcache(void *resolver, int pid)
 {
 	if (resolver == NULL)
@@ -903,6 +965,7 @@ void collect_proc_cache_runtime_stats(struct proc_cache_runtime_stats *stats)
 					       __ATOMIC_RELAXED);
 	stats->reclaimed_total = __atomic_load_n(&proc_cache_reclaimed_total,
 					        __ATOMIC_RELAXED);
+	stats->java_perf_map_file_bytes = collect_java_perf_map_file_bytes();
 
 	/* This scan runs only when diagnostics/metrics are collected. */
 	now_ns = gettime(CLOCK_MONOTONIC, TIME_TYPE_NAN);
@@ -1062,6 +1125,19 @@ static inline void defer_symbolizer_cache_kvp(struct symbolizer_cache_kvp *kv)
 	release_symbolizer_cache_kvp(kv, true);
 }
 
+static int insert_proc_cache_entry(struct symbolizer_cache_kvp *kv, int is_add)
+{
+	symbol_caches_hash_t *h = &syms_cache_hash;
+
+	pthread_mutex_lock(&syms_cache_update_lock);
+	int ret = symbol_caches_hash_add_del(h, (symbol_caches_hash_kv *)kv,
+					     is_add);
+	if (ret == 0)
+		__sync_fetch_and_add(&h->hash_elems_count, 1);
+	pthread_mutex_unlock(&syms_cache_update_lock);
+	return ret;
+}
+
 static inline void add_proc_info_to_cache(struct symbolizer_cache_kvp *kv)
 {
 	pid_t pid = (pid_t) kv->k.pid;
@@ -1070,7 +1146,6 @@ static inline void add_proc_info_to_cache(struct symbolizer_cache_kvp *kv)
 		kv->k.pid = pid;
 		kv->v.proc_info_p = 0;
 	}
-	symbol_caches_hash_t *h = &syms_cache_hash;
 	struct symbolizer_proc_info *p = NULL;
 	if (!try_reserve_proc_cache_slot())
 		return;
@@ -1092,24 +1167,15 @@ static inline void add_proc_info_to_cache(struct symbolizer_cache_kvp *kv)
 	}
 
 	kv->v.proc_info_p = pointer_to_uword(p);
-	int ret;
-	if ((ret = symbol_caches_hash_add_del
-	     (h, (symbol_caches_hash_kv *) kv,
-	      2 /* is_add = 2, Add but do not overwrite? */ )) != 0) {
+	int ret = insert_proc_cache_entry(kv, 2 /* Add without overwriting. */);
+	if (ret != 0) {
 		// If it already exists, return -2.
 		if (ret != -2)
 			ebpf_warning
 			    ("symbol_caches_hash_add_del() failed.(pid %d), return %d\n",
 			     pid, ret);
 		free_symbolizer_cache_kvp(kv);
-		return;
 	}
-
-	/*
-	 * p is now visible through the hash and may be removed and reclaimed by
-	 * another thread. Do not dereference it below without a separate reference.
-	 */
-	__sync_fetch_and_add(&h->hash_elems_count, 1);
 }
 
 static inline int __del_proc_info_from_cache(struct symbolizer_cache_kvp *kv)
@@ -1784,9 +1850,7 @@ void *get_symbol_cache(pid_t pid, bool new_cache)
 			 * create a BCC cache that excludes perf-map modules and skip the
 			 * legacy Java Agent refresh path entirely.
 			 */
-			if (p->is_java &&
-			    p->jvm_kind == JAVA_TARGET_JVM_HOTSPOT &&
-			    java_hotspot_symbolizer_enabled()) {
+			if (java_proc_uses_hotspot(p)) {
 				void *cache = symbolizer_proc_symcache_load(p);
 				bool create_native_symcache =
 					cache == NULL &&
@@ -1910,7 +1974,6 @@ int create_and_init_proc_info_caches(void)
 	}
 
 	pid_t pid;
-	symbol_caches_hash_t *h = &syms_cache_hash;
 	while ((entry = readdir(fddir)) != NULL) {
 		pid = atoi(entry->d_name);
 		if (entry->d_type == DT_DIR && pid > 0 && is_process(pid)) {
@@ -1940,9 +2003,7 @@ int create_and_init_proc_info_caches(void)
 			}
 
 			sym.v.proc_info_p = pointer_to_uword(p);
-			if (symbol_caches_hash_add_del
-			    (h, (symbol_caches_hash_kv *) & sym,
-			     1 /* is_add */ )) {
+			if (insert_proc_cache_entry(&sym, 1 /* Add. */) != 0) {
 				ebpf_warning
 				    ("symbol_caches_hash_add_del() failed.(pid %d)\n",
 				     pid);
@@ -1952,7 +2013,6 @@ int create_and_init_proc_info_caches(void)
 				    ("Process '%s'(pid %d start time %lu) has been"
 				     " brought under management.\n",
 				     p->comm, pid, p->stime);
-				__sync_fetch_and_add(&h->hash_elems_count, 1);
 			}
 		}
 	}
