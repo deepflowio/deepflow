@@ -401,6 +401,62 @@ impl Default for BpfOptions {
     }
 }
 
+// A bpf_program produced by libpcap. libpcap allocates bf_insns with the C
+// allocator, so it must be released with pcap_freecode() rather than Rust's
+// global allocator. Wrapping it in a type that owns the raw pointer and frees
+// it exactly once in Drop avoids handing foreign memory to Rust's deallocator
+// (which, under jemalloc, corrupts the heap and crashes).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+struct PcapBpfProgram {
+    program: pcap_sys::bpf_program,
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+impl PcapBpfProgram {
+    fn compile(filter: &str) -> Option<Self> {
+        let mut program = pcap_sys::bpf_program {
+            bf_len: 0,
+            bf_insns: std::ptr::null_mut(),
+        };
+        unsafe {
+            let ret = pcap_sys::pcap_compile_nopcap(
+                0xffff as libc::c_int,
+                1,
+                &mut program,
+                std::ffi::CString::new(filter).unwrap().as_c_str().as_ptr() as *const libc::c_char,
+                1,
+                0xffffffff,
+            );
+            if ret != 0 {
+                return None;
+            }
+        }
+        Some(Self { program })
+    }
+
+    fn len(&self) -> usize {
+        self.program.bf_len as usize
+    }
+
+    // Borrows the compiled instructions as a mutable slice without taking
+    // ownership; the underlying allocation stays with libpcap and is released
+    // by Drop.
+    fn insns(&mut self) -> &mut [pcap_sys::bpf_insn] {
+        unsafe {
+            std::slice::from_raw_parts_mut(self.program.bf_insns, self.program.bf_len as usize)
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+impl Drop for PcapBpfProgram {
+    fn drop(&mut self) {
+        unsafe {
+            pcap_sys::pcap_freecode(&mut self.program);
+        }
+    }
+}
+
 impl BpfOptions {
     // When using the default BPF filtering rules, it can support collecting traffic
     // from up to 950 network ports simultaneously.
@@ -489,29 +545,8 @@ impl BpfOptions {
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    fn to_pcap_bpf_prog(&self) -> Option<pcap_sys::bpf_program> {
-        let mut prog = pcap_sys::bpf_program {
-            bf_len: 0,
-            bf_insns: std::ptr::null_mut(),
-        };
-        unsafe {
-            let ret = pcap_sys::pcap_compile_nopcap(
-                0xffff as libc::c_int,
-                1,
-                &mut prog,
-                std::ffi::CString::new(self.capture_bpf.clone())
-                    .unwrap()
-                    .as_c_str()
-                    .as_ptr() as *const libc::c_char,
-                1,
-                0xffffffff,
-            );
-
-            if ret != 0 {
-                return None;
-            }
-        }
-        return Some(prog);
+    fn to_pcap_bpf_prog(&self) -> Option<PcapBpfProgram> {
+        PcapBpfProgram::compile(&self.capture_bpf)
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -524,16 +559,10 @@ impl BpfOptions {
         let mut syntaxs = vec![];
         debug!("Capture bpf set to:");
         if self.capture_bpf.len() != 0 {
-            let prog = self.to_pcap_bpf_prog();
-            if !prog.is_none() && prog.unwrap().bf_len > 0 {
-                let prog = prog.unwrap();
-                unsafe {
-                    let mut pcap_ins = Vec::from_raw_parts(
-                        prog.bf_insns,
-                        prog.bf_len as usize,
-                        prog.bf_len as usize,
-                    );
-                    let bf_len = prog.bf_len as usize;
+            if let Some(mut prog) = self.to_pcap_bpf_prog() {
+                let bf_len = prog.len();
+                if bf_len > 0 {
+                    let pcap_ins = prog.insns();
                     if pcap_ins[bf_len - 1].code & OP_CLS_RETURN == OP_CLS_RETURN {
                         if pcap_ins[bf_len - 1].k != 0 {
                             // RetConstant 0
@@ -542,7 +571,9 @@ impl BpfOptions {
                                 debug!("Bpf custom {:?}", pcap_ins[i]);
                                 syntaxs.push(RawInstruction::from(pcap_ins[i]));
                             }
-                        } else if pcap_ins[bf_len - 2].code & OP_CLS_RETURN == OP_CLS_RETURN {
+                        } else if bf_len >= 2
+                            && pcap_ins[bf_len - 2].code & OP_CLS_RETURN == OP_CLS_RETURN
+                        {
                             // RetConstant 65535
                             // RetConstant 0
                             pcap_ins[bf_len - 2] = pcap_sys::bpf_insn {
@@ -567,6 +598,11 @@ impl BpfOptions {
                             self.capture_bpf
                         );
                     }
+                } else {
+                    error!(
+                        "Capture customized bpf({}) error, use default only.",
+                        self.capture_bpf
+                    );
                 }
             } else {
                 error!(
