@@ -301,6 +301,10 @@ void release_object(struct ebpf_object *obj)
 		btf_ext__free(obj->btf_ext);
 	}
 
+	if (!DF_IS_ERR_OR_NULL(obj->btf_vmlinux)) {
+		btf__free(obj->btf_vmlinux);
+	}
+
 	/* free obj */
 	zfree(obj);
 
@@ -989,7 +993,8 @@ int ebpf_obj_load(struct ebpf_object *obj)
 		     map->def.value_size, map->def.max_entries, map_flags);
 	}
 
-	ebpf_obj__load_vmlinux_btf(obj);
+	if (!obj->skip_vmlinux_btf)
+		ebpf_obj__load_vmlinux_btf(obj);
 
 	if (load_obj__progs(obj) != ETR_OK) {
 		goto failed;

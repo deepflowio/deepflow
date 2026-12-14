@@ -55,6 +55,7 @@ use arc_swap::access::Access;
 use libc::{c_int, c_ulonglong, c_void};
 use log::{debug, error, info, warn};
 use thiserror::Error;
+use trace_utils::hotspot::hotspot_jit_cache_stats;
 use zstd::bulk::compress;
 
 use crate::common::ebpf::EbpfType;
@@ -246,6 +247,7 @@ impl OwnedCountable for SyncEbpfCounter {
         let get_token_failed = self.counter.get_token_failed.swap(0, Ordering::Relaxed);
         let time_backtrack_max = self.counter.time_backtrack_max.swap(0, Ordering::Relaxed);
         let ebpf_counter = unsafe { ebpf::socket_tracer_stats() };
+        let hotspot_stats = hotspot_jit_cache_stats();
 
         vec![
             (
@@ -374,6 +376,21 @@ impl OwnedCountable for SyncEbpfCounter {
                 CounterValue::Unsigned(ebpf_counter.proc_exit_event_count as u64),
             ),
             (
+                "java_perf_map_file_bytes",
+                CounterType::Gauged,
+                CounterValue::Unsigned(ebpf_counter.java_perf_map_file_bytes),
+            ),
+            (
+                "hotspot_jit_cache_entries",
+                CounterType::Gauged,
+                CounterValue::Unsigned(hotspot_stats.entries),
+            ),
+            (
+                "hotspot_jit_cache_budget_bytes",
+                CounterType::Gauged,
+                CounterValue::Unsigned(hotspot_stats.budget_bytes),
+            ),
+            (
                 "proc_cache_active_count",
                 CounterType::Gauged,
                 CounterValue::Unsigned(ebpf_counter.proc_cache_active_count),
@@ -407,6 +424,11 @@ impl OwnedCountable for SyncEbpfCounter {
                 "proc_cache_oldest_wait_secs",
                 CounterType::Gauged,
                 CounterValue::Unsigned(ebpf_counter.proc_cache_oldest_wait_secs),
+            ),
+            (
+                "clib_mem_in_use_bytes",
+                CounterType::Gauged,
+                CounterValue::Unsigned(ebpf_counter.clib_mem_in_use_bytes),
             ),
             (
                 "rx_packets",
@@ -1258,6 +1280,15 @@ impl EbpfCollector {
             );
             return Err(Error::EbpfInitError);
         }
+
+        /*
+         * Java process classification is initialized with the socket tracer's
+         * process cache. Hand off this cold-start setting before that cache can
+         * receive entries; false therefore preserves v6.6's comm-only behavior.
+         */
+        ebpf::set_java_hotspot_symbolizer_enabled(
+            config.symbol_table.java.hotspot_symbolizer_enabled,
+        );
 
         if ebpf::running_socket_tracer(
             Self::ebpf_l7_callback,                              /* 回调接口 rust -> C */

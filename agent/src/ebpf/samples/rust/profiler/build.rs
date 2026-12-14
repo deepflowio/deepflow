@@ -29,6 +29,7 @@ fn set_linkage() -> Result<(), Box<dyn Error>> {
     );
 
     let target_env = env::var("CARGO_CFG_TARGET_ENV")?;
+    let target_arch = env::var("CARGO_CFG_TARGET_ARCH")?;
     if target_env.as_str() == "musl" {
         #[cfg(target_arch = "x86_64")]
         println!("cargo:rustc-link-search=native=/usr/x86_64-linux-musl/lib64");
@@ -38,6 +39,12 @@ fn set_linkage() -> Result<(), Box<dyn Error>> {
     }
     println!("cargo:rustc-link-search=native=/usr/lib");
     println!("cargo:rustc-link-search=native=/usr/lib64");
+
+    // Keep the sample's HotSpot native resolver behavior identical to Agent.
+    // aarch64-musl excludes the BCC-backed implementation from libtrace.
+    if !(target_env.as_str() == "musl" && target_arch.as_str() == "aarch64") {
+        println!("cargo:rustc-link-arg=-Wl,--wrap=bcc_is_valid_perf_map");
+    }
 
     println!("cargo:rustc-link-lib=static=GoReSym");
 

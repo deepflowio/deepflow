@@ -49,6 +49,7 @@
 #include "profile_common.h"
 #include "../proc.h"
 #include "../unwind_tracer.h"
+#include "../kernel_maccess.h"
 #include "trace_utils.h"
 
 #include "../perf_profiler_bpf_common.c"
@@ -60,7 +61,6 @@
 #define DEEPFLOW_AGENT_NAME "deepflow-agent"
 
 extern int sys_cpus_count;
-extern int major, minor;
 struct profiler_context *g_ctx_array[PROFILER_CTX_NUM];
 static struct profiler_context oncpu_ctx;
 
@@ -145,6 +145,7 @@ static int release_profiler(struct bpf_tracer *tracer)
 
 	/* release object */
 	release_object(tracer->obj);
+	kernel_maccess_set_runtime_result(NULL);
 
 	tracer_reader_unlock(tracer);
 
@@ -315,6 +316,11 @@ static int stack_trace_map_capacity(struct bpf_tracer *tracer)
 	return capacity;
 }
 
+static bool profiler_is_common(const struct bpf_tracer *tracer)
+{
+	return strcmp(tracer->bpf_load_name, "continuous-profiler-common") == 0;
+}
+
 static int create_profiler(struct bpf_tracer *tracer)
 {
 	int ret;
@@ -327,7 +333,8 @@ static int create_profiler(struct bpf_tracer *tracer)
 	if ((ret = maps_config(tracer, MAP_STACK_B_NAME, cap)))
 		return ret;
 
-	if (get_dwarf_enabled() && (major > 5 || (major == 5 && minor >= 2))) {
+	/* common 字节码没有自定义栈和 DWARF Map。 */
+	if (!profiler_is_common(tracer) && get_dwarf_enabled()) {
 		if ((ret = maps_config(tracer, MAP_CUSTOM_STACK_A_NAME, cap))) {
 			return ret;
 		}
@@ -355,9 +362,17 @@ static int create_profiler(struct bpf_tracer *tracer)
 	if (tracer_bpf_load(tracer))
 		return ETR_LOAD;
 
-	/* clear old perf files */
-	exec_command("/usr/bin/rm -rf /tmp/perf-*.map", "", NULL, 0);
-	exec_command("/usr/bin/rm -rf /tmp/perf-*.log", "", NULL, 0);
+	/*
+	 * Preserve v6.6's legacy startup cleanup when the old Java Agent path is
+	 * selected. Agentless HotSpot mode must not delete public perf-map files:
+	 * they may belong to another profiler, and its native-only BCC cache does
+	 * not read them. OpenJ9's legacy collector still clears its own PID files
+	 * immediately before collecting fresh symbols.
+	 */
+	if (!java_hotspot_symbolizer_enabled()) {
+		exec_command("/usr/bin/rm -rf /tmp/perf-*.map", "", NULL, 0);
+		exec_command("/usr/bin/rm -rf /tmp/perf-*.log", "", NULL, 0);
+	}
 
 	ret =
 	    create_work_thread("java_update", &java_syms_update_thread,
@@ -779,15 +794,27 @@ int start_continuous_profiler(int freq, int java_syms_update_delay,
 	if (java_libs_and_tools_install() != 0)
 		return (-1);
 
-	enum linux_kernel_type k_type;
-	if (major > 5 || (major == 5 && minor >= 2)) {
-		k_type = K_TYPE_VER_5_2_PLUS;
+	struct kernel_maccess_result maccess_result;
+	kernel_maccess_check(&maccess_result);
+	bool enhanced_allowed = kernel_maccess_allows_enhanced_unwind(&maccess_result);
+	if (!enhanced_allowed) {
+		ebpf_warning(LOG_CP_TAG "Kernel maccess check: %s (%s). "
+			     "Using ordinary On-CPU stacks. DWARF/Python unwinding is disabled. "
+			     "Upstream fix: " KERNEL_MACCESS_FIX_URL "\n",
+			     kernel_maccess_status_string(maccess_result.status),
+			     kernel_maccess_reason_string(maccess_result.reason));
+	} else {
+		ebpf_info(LOG_CP_TAG "Kernel maccess check: %s (%s).\n",
+			  kernel_maccess_status_string(maccess_result.status),
+			  kernel_maccess_reason_string(maccess_result.reason));
+	}
+
+	if (enhanced_allowed && dwarf_available()) {
 		snprintf(bpf_load_buffer_name, NAME_LEN,
 			 "continuous-profiler-5.2_plus");
 		bpf_bin_buffer = (void *)perf_profiler_5_2_plus_ebpf_data;
 		buffer_sz = sizeof(perf_profiler_5_2_plus_ebpf_data);
 	} else {
-		k_type = K_TYPE_COMM;
 		snprintf(bpf_load_buffer_name, NAME_LEN,
 			 "continuous-profiler-common");
 		bpf_bin_buffer = (void *)perf_profiler_common_ebpf_data;
@@ -813,23 +840,23 @@ int start_continuous_profiler(int freq, int java_syms_update_delay,
 	if (tracer == NULL)
 		return (-1);
 
-	if (k_type == K_TYPE_VER_5_2_PLUS) {
+	if (!profiler_is_common(tracer)) {
 		if (unwind_tracer_init(tracer) != 0) {
 			return -1;
 		}
 		build_prog_jump_tables(tracer);
-	} else {
-		ebpf_info
-		    ("This kernel version does not support DWARF/Python unwinding.");
+	} else if (enhanced_allowed) {
+		ebpf_info(LOG_CP_TAG "This kernel version does not support DWARF/Python unwinding.\n");
 	}
 
 	if (sockopt_register(&cpdbg_sockopts) != ETR_OK)
 		return (-1);
 
-	tracer->state = TRACER_RUNNING;
-
 	if (write_profiler_running_pid() != ETR_OK)
 		return (-1);
+
+	kernel_maccess_set_runtime_result(&maccess_result);
+	tracer->state = TRACER_RUNNING;
 
 	return (0);
 }

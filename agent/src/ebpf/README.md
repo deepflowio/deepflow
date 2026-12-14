@@ -8,6 +8,18 @@ Currently support `x86_64` and `arm64` architectures.
 
 [Kernel version and feature support](https://github.com/deepflowio/docs/blob/main/docs/zh/02-ce-install/01-overview.md#%E8%BF%90%E8%A1%8C%E6%9D%83%E9%99%90%E5%8F%8A%E5%86%85%E6%A0%B8%E8%A6%81%E6%B1%82)
 
+# Java On-CPU Symbolization
+
+- [进程外 HotSpot JIT 符号化用户手册](docs/agentless-hotspot-jit-symbolization-user-guide.md)
+
+# Continuous Profiling
+
+On startup, the profiler checks for the Linux `copy_from_user_nofault()` regression.
+If the kernel is affected or the check cannot establish that it is safe,
+`continuous-profiler-common` keeps ordinary On-CPU stack sampling enabled when
+configured and disables DWARF and Python unwinding. The agent log and
+`deepflow-ebpfctl tracer show` report the reason for the fallback.
+
 # Protocol Tracing
 
 Deepflow-agent deploys eBPF probes (kprobe/traceponit) on Linux syscalls. When application makes network-related syscalls, deepflow-agent's eBPF probes snoop the data.

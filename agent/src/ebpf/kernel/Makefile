@@ -54,7 +54,7 @@ else ifeq ($(LINUX_VER_KPROBE),1)
 	EXTRA_EBPF_CLAGS = -DSUPPORTS_KPROBE_ONLY
 endif
 
-FINAL_TARGET = -emit-llvm -D__TARGET_ARCH_$(ARCH) -o ${@:.elf=.ll} -c $^ && $(LLC) -march=bpf -filetype=obj -mcpu=v2 -o $@ ${@:.elf=.ll}
+FINAL_TARGET = -emit-llvm -D__TARGET_ARCH_$(ARCH) -o ${@:.elf=.ll} -c $< && $(LLC) -march=bpf -filetype=obj -mcpu=v2 -o $@ ${@:.elf=.ll}
 
 all: $(TAEGET_KERN_ELF)
 
@@ -90,6 +90,8 @@ $(BUILD_DIR)/%.elf: ../user/extended/bpf/%.c
 
 $(BUILD_DIR)/%.elf: %.c
 	$(call compile_elf)
+
+$(BUILD_DIR)/kernel_maccess_check.bpf.elf: include/kernel_maccess.h
 
 clean:
 	@rm -f ../user/extended/bpf/*.bpf.elf ../user/extended/bpf/*.bpf.ll

@@ -38,6 +38,7 @@
 #include "table.h"
 #include "tracer.h"
 #include "extended/extended.h"
+#include "kernel_maccess.h"
 #include "profile/perf_profiler.h"
 
 #include "trace_utils.h"
@@ -69,24 +70,25 @@ static struct {
                       .dwarf_process_map_size = 1024,
                       .dwarf_shard_map_size = 128, };
 
-bool get_dwarf_enabled(void) { return g_unwind_config.dwarf_enabled; }
+bool get_dwarf_enabled(void) {
+    return __atomic_load_n(&g_unwind_config.dwarf_enabled, __ATOMIC_RELAXED);
+}
 
 void set_dwarf_enabled(bool enabled) {
     if (!dwarf_available()) {
         return;
     }
 
-    if (g_unwind_config.dwarf_enabled == enabled) {
+    if (__atomic_exchange_n(&g_unwind_config.dwarf_enabled, enabled, __ATOMIC_RELAXED) == enabled) {
         return;
     }
-    g_unwind_config.dwarf_enabled = enabled;
     ebpf_info(LOG_CP_TAG "%s DWARF unwinding.\n", enabled ? "Enabled" : "Disabled");
 
     if (!g_unwind_table) {
         return;
     }
 
-    if (g_unwind_config.dwarf_enabled) {
+    if (enabled) {
         unwind_process_reload();
     } else {
         pthread_mutex_lock(&g_unwind_table_lock);
@@ -295,7 +297,7 @@ void unwind_tracer_drop() {
 }
 
 void unwind_process_exec(int pid) {
-    if (!dwarf_available() || !get_dwarf_enabled()) {
+    if (!dwarf_available() || !get_dwarf_enabled() || kernel_maccess_runtime_is_restricted()) {
         return;
     }
 
@@ -328,7 +330,7 @@ void unwind_events_handle(void) {
         }
 
         tracer = event->tracer;
-        if (tracer && is_python_process(event->pid)) {
+        if (g_python_unwind_table && tracer && is_python_process(event->pid)) {
             python_unwind_table_load(g_python_unwind_table, event->pid);
             pthread_mutex_lock(&tracer->mutex_probes_lock);
             python_parse_and_register(event->pid, tracer->tps);

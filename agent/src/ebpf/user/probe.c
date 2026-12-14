@@ -424,6 +424,7 @@ struct ebpf_link *program__attach_tracepoint(void *prog)
 	link = calloc(1, sizeof(*link));
 	if (!link) {
 		ebpf_warning("Call calloc() is failed.\n");
+		close(pfd);
 		return NULL;
 	}
 

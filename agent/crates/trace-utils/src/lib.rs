@@ -18,7 +18,9 @@ cfg_if::cfg_if! {
     if #[cfg(any(target_os = "linux", target_os = "android"))] {
         pub mod btf;
         pub mod error;
+        pub mod hotspot;
         pub mod maps;
+        mod remote_memory;
         pub mod unwind;
         pub mod utils;
 

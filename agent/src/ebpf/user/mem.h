@@ -53,10 +53,6 @@ typedef struct {
 	/* log2 default hugepage size */
 	clib_mem_page_sz_t log2_default_hugepage_sz;
 
-	/* total memory bytes statistics*/
-	atomic64_t clib_alloc_mem_bytes;
-	atomic64_t clib_free_mem_bytes;
-
 #ifdef DF_MEM_DEBUG
 	volatile uint32_t *list_lock;
 	/* Used for managing all allocated memory.*/

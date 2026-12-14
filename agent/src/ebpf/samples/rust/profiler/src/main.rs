@@ -177,6 +177,14 @@ fn main() {
 
 	set_bpf_map_prealloc(false);
 
+        /*
+         * 使用普通 eBPF on-CPU 栈采集，并直接读取目标 HotSpot JVM 的
+         * CodeCache 解析 JIT PC，不依赖 /tmp/perf-<pid>.map。
+         * 这是冷启动配置，必须在 profiler 开始解析地址前设置。
+         */
+        set_java_hotspot_symbolizer_enabled(true);
+        println!("Agentless HotSpot JIT symbolization enabled.");
+
         if running_socket_tracer(
             socket_trace_callback, /* Callback interface rust -> C */
             1, /* Number of worker threads, indicating how many user-space threads participate in data processing */

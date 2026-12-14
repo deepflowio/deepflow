@@ -90,7 +90,7 @@ fn set_build_info() -> Result<()> {
 //
 // rerun build script when one of the following file changes
 // - C source files, except for
-//   - generated bpf bytecode files (socket_trace_*.c / perf_profiler_*.c)
+//   - generated bpf bytecode files (socket_trace_*.c / perf_profiler_*.c / kernel_maccess_check_bpf.c)
 //   - java agent so files and jattach bin
 // - Header files
 // - `src/ebpf/mod.rs` (to exlude rust sources in `samples` folder)
@@ -113,7 +113,9 @@ fn set_libtrace_rerun_files() -> Result<()> {
                             return false;
                         }
                         match name {
-                            "deepflow_jattach_bin.c" | "deepflow_ebpfctl_bin.c" => return false,
+                            "deepflow_jattach_bin.c"
+                            | "deepflow_ebpfctl_bin.c"
+                            | "kernel_maccess_check_bpf.c" => return false,
                             _ => (),
                         }
                         return true;
@@ -173,6 +175,7 @@ fn set_build_libtrace() -> Result<()> {
 
 fn set_linkage() -> Result<()> {
     let target_env = env::var("CARGO_CFG_TARGET_ENV")?;
+    let target_arch = env::var("CARGO_CFG_TARGET_ARCH")?;
     if target_env.as_str() == "musl" {
         #[cfg(target_arch = "x86_64")]
         println!("cargo:rustc-link-search=native=/usr/x86_64-linux-musl/lib64");
@@ -183,6 +186,13 @@ fn set_linkage() -> Result<()> {
     println!("cargo:rustc-link-search=native=/usr/lib");
     println!("cargo:rustc-link-search=native=/usr/lib64");
 
+    // BCC exposes no option for excluding perf-<pid>.map from one ProcSyms
+    // instance. libtrace scopes this wrapper with thread-local state so only
+    // the native side of Agentless HotSpot JIT symbolization is filtered.
+    // aarch64-musl excludes the BCC-backed implementation from libtrace.
+    if !(target_env.as_str() == "musl" && target_arch.as_str() == "aarch64") {
+        println!("cargo:rustc-link-arg=-Wl,--wrap=bcc_is_valid_perf_map");
+    }
     println!("cargo:rustc-link-lib=static=GoReSym");
 
     #[cfg(target_arch = "x86_64")]

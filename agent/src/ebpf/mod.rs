@@ -504,6 +504,11 @@ pub struct SK_TRACE_STATS {
     pub proc_cache_rejected_total: u64,
     pub proc_cache_reclaimed_total: u64,
     pub proc_cache_oldest_wait_secs: u64,
+
+    // clib_mem 已分配且尚未释放的字节数。
+    pub clib_mem_in_use_bytes: u64,
+
+    pub java_perf_map_file_bytes: u64,
 }
 
 #[repr(C)]
@@ -681,6 +686,9 @@ extern "C" {
 
     // 注意：eBPF tracer初始化加载运行后进行内核适配，
     // 适配完成后马上进入stop状态，需调用socket_tracer_start()才开始工作。
+
+    /* 设置是否启用无 Agent、进程外 HotSpot JIT 符号化。 */
+    pub fn set_java_hotspot_symbolizer_enabled(enabled: bool);
 
     /*
      * start continuous profiler

@@ -74,6 +74,9 @@ CLANG_VER_MAIN := $(shell ${CLANG} --version | grep "version" | awk '{print $$3}
 LIBTRACE := libtrace.a
 OBJS := user/elf.o \
 	user/utils.o \
+	user/kernel_maccess.o \
+	user/kernel_maccess_x86_64.o \
+	user/kernel_maccess_arm64.o \
 	user/symbol.o \
 	user/proc.o \
 	user/go_tracer.o \
@@ -158,7 +161,10 @@ SOCKET_TRACE_ELFS := user/socket_trace_bpf_common.c \
 PERF_PROFILER_ELFS := user/perf_profiler_bpf_common.c \
 	user/perf_profiler_bpf_5_2_plus.c
 
-ELFFILES := $(SOCKET_TRACE_ELFS) $(PERF_PROFILER_ELFS) $(AF_PACKET_FANOUT_ELFS) $(TCP_OPTION_TRACING_ELFS)
+KERNEL_MACCESS_CHECK_ELF := user/kernel_maccess_check_bpf.c
+
+ELFFILES := $(SOCKET_TRACE_ELFS) $(PERF_PROFILER_ELFS) $(KERNEL_MACCESS_CHECK_ELF) \
+	$(AF_PACKET_FANOUT_ELFS) $(TCP_OPTION_TRACING_ELFS)
 
 tools/bintobuffer:
 	$(call msg,TOOLS,tools/bintobuffer)
@@ -208,6 +214,11 @@ user/perf_profiler_bpf_5_2_plus.c: tools/bintobuffer kernel/perf_profiler.bpf.c
 	$(call check_clang)
 	$(call compile_perf_profiler_elf,5_2_plus,LINUX_VER_5_2_PLUS=1)
 
+$(KERNEL_MACCESS_CHECK_ELF): tools/bintobuffer kernel/kernel_maccess_check.bpf.c kernel/include/kernel_maccess.h
+	$(call check_clang)
+	$(Q)$(MAKE) -C kernel PREFIX=common build/common/kernel_maccess_check.bpf.elf --no-print-directory
+	$(Q)./tools/bintobuffer kernel/build/common/kernel_maccess_check.bpf.elf $@ kernel_maccess_check_common_ebpf_data
+
 $(STATIC_OBJDIR) $(SHARED_OBJDIR):
 	$(call msg,MKDIR,$@)
 	$(Q)mkdir -p $@/user/profile/java
@@ -217,7 +228,7 @@ $(STATIC_OBJDIR)/user/socket.o: user/socket.c $(SOCKET_TRACE_ELFS) | $(STATIC_OB
 	$(call msg,CC,$@)
 	$(Q)$(CC) $(CFLAGS) -c $< -o $@
 
-$(STATIC_OBJDIR)/user/tracer.o: user/tracer.c $(CTLBIN_C) | $(STATIC_OBJDIR)
+$(STATIC_OBJDIR)/user/tracer.o: user/tracer.c user/kernel_maccess.h $(CTLBIN_C) | $(STATIC_OBJDIR)
 	$(call msg,CC,$@)
 	$(Q)$(CC) $(CFLAGS) -c $< -o $@
 
@@ -225,9 +236,14 @@ $(STATIC_OBJDIR)/user/profile/profile_common.o: user/profile/profile_common.c $(
 	$(call msg,CC,$@)
 	$(Q)$(CC) $(CFLAGS) -c $< -o $@
 
-$(STATIC_OBJDIR)/user/profile/perf_profiler.o: user/profile/perf_profiler.c $(PERF_PROFILER_ELFS) | $(STATIC_OBJDIR)
+$(STATIC_OBJDIR)/user/profile/perf_profiler.o: user/profile/perf_profiler.c user/kernel_maccess.h $(PERF_PROFILER_ELFS) | $(STATIC_OBJDIR)
 	$(call msg,CC,$@)
 	$(Q)$(CC) $(CFLAGS) -c $< -o $@
+
+$(STATIC_OBJDIR)/user/kernel_maccess.o: user/kernel_maccess.h kernel/include/kernel_maccess.h $(KERNEL_MACCESS_CHECK_ELF)
+$(STATIC_OBJDIR)/user/kernel_maccess_x86_64.o $(STATIC_OBJDIR)/user/kernel_maccess_arm64.o: user/kernel_maccess.h
+$(STATIC_OBJDIR)/user/unwind_tracer.o: user/kernel_maccess.h
+$(STATIC_OBJDIR)/user/load.o $(STATIC_OBJDIR)/user/btf_core.o $(STATIC_OBJDIR)/user/socket.o: user/load.h
 
 $(STATIC_OBJDIR)/%.o: %.c | $(STATIC_OBJDIR)
 	$(call msg,CC,$@)
@@ -257,7 +273,7 @@ $(CTLBIN_C): $(CTLBIN) tools/bintobuffer
 	$(call msg,CTLBIN_C,$(CTLBIN_C))
 	$(Q)./tools/bintobuffer $(CTLBIN) ./$@ deepflow_ebpfctl_bin 
 
-$(CTLBIN): $(CTLSRC) 
+$(CTLBIN): $(CTLSRC) user/tracer.h
 	$(call msg,TOOLS,deepflow-ebpfctl)
 	$(Q)$(CC) $(CFLAGS) --static -g -O2 $(CTLSRC) -o $@ -lelf -lz -lpthread
 
