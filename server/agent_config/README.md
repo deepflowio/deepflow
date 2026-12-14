@@ -2452,8 +2452,7 @@ request Java Agent attachment and does not create, read, or delete `perf-<pid>.m
 When disabled, Java symbolization keeps the v6.6 path: an unresolved Java address sets
 `unknown_syms_found`, then the configured defer window triggers Java Agent collection and BCC cache
 refresh from the public perf-map/perf-log files. That legacy path retains its existing file lifecycle.
-The default is disabled for upgrade compatibility. This is a cold-start setting and requires restarting
-deepflow-agent to take effect.
+Enabled by default. Changes to this setting take effect after restarting deepflow-agent.
 
 ##### Refresh Defer Duration {#inputs.proc.symbol_table.java.refresh_defer_duration}
 

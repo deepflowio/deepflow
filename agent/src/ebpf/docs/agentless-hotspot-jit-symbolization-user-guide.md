@@ -36,7 +36,7 @@ eBPF bpf_get_stackid() 采集用户态调用栈 PC
 - 支持把一个物理 PC 展开为多层 Java 内联帧；
 - 在 HotSpot 元数据可用时输出源文件名和源码行号；
 - OpenJ9 不使用本功能，继续使用原 Java Agent/perf-map 路径；
-- 默认关闭，修改配置后必须重启 deepflow-agent。
+- 默认开启，修改配置后必须重启 deepflow-agent。
 
 本功能服务于普通 `ebpf.profile.on_cpu`，不新增独立的 Java Profile 采集控制面。
 

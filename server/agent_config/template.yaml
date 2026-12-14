@@ -1838,8 +1838,7 @@ inputs:
         #     When disabled, Java symbolization keeps the v6.6 path: an unresolved Java address sets
         #     `unknown_syms_found`, then the configured defer window triggers Java Agent collection and BCC cache
         #     refresh from the public perf-map/perf-log files. That legacy path retains its existing file lifecycle.
-        #     The default is disabled for upgrade compatibility. This is a cold-start setting and requires restarting
-        #     deepflow-agent to take effect.
+        #     Enabled by default. Changes to this setting take effect after restarting deepflow-agent.
         #   ch: |-
         #     开启后，deepflow-agent 通过在目标 HotSpot JVM 进程外读取其 CodeCache 和元数据，对 Unknown PC
         #     进行 JIT 符号化；该功能属于进程外 HotSpot JIT 符号化。可执行文件和共享库等 Native 符号仍由 BCC

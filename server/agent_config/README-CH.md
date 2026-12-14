@@ -2413,7 +2413,7 @@ Java Agent/perf-map 路径。
 
 关闭时保留 v6.6 原路径：未解析的 Java 地址设置 `unknown_syms_found`，经过配置的延迟窗口后触发
 Java Agent 收集，并从公开 perf-map/perf-log 文件刷新 BCC 缓存；该旧路径仍保持原有文件生命周期。
-为兼容升级，本配置默认关闭。该配置为冷启动配置，修改后需要重启 deepflow-agent 才能生效。
+本配置默认开启；关闭后可保留 v6.6 原路径。该配置为冷启动配置，修改后需要重启 deepflow-agent 才能生效。
 
 ##### 刷新延迟时长 {#inputs.proc.symbol_table.java.refresh_defer_duration}
 

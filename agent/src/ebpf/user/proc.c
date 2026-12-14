@@ -250,7 +250,7 @@ static u64 java_target_jvm_success_retry_after(
 	if (p->jvm_kind_unknown_scan_retries >=
 	    JAVA_TARGET_JVM_UNKNOWN_SCAN_MAX_RETRIES) {
 		if (!p->jvm_kind_unknown_scan_exhausted_logged) {
-			ebpf_warning(
+			ebpf_debug(
 				"Process remains UNKNOWN after %u JVM checks, pid=%d; "
 				"a JVM loaded later may not be detected.\n",
 				JAVA_TARGET_JVM_UNKNOWN_SCAN_MAX_RETRIES, p->pid);
