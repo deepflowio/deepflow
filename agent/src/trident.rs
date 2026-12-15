@@ -847,6 +847,7 @@ impl Trident {
             version_info,
             agent_id,
             config_handler.static_config.controller_ips[0].clone(),
+            config_handler.static_config.controller_port,
             config_handler.static_config.vtap_group_id_request.clone(),
             config_handler.static_config.kubernetes_cluster_id.clone(),
             config_handler.static_config.kubernetes_cluster_name.clone(),
