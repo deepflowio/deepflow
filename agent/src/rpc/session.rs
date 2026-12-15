@@ -192,6 +192,9 @@ impl Session {
             ips: controller_ips,
             port,
             tls_port,
+            // 无代理时直连 controller，proxy_port 需与 controller_port 保持一致，
+            // 否则首次下发空 proxy 配置时会因端口不等打印一条无意义的更新日志
+            proxy_port: port,
             timeout,
             enable_tls: controller_cert_file_prefix.len() > 0,
             ..Default::default()
@@ -644,8 +647,18 @@ impl ServerDispatcher {
             }
             // 成功访问代理控制器
             (true, false) => {
+                let Some(proxy_ip) = self.get_proxy_ip() else {
+                    let controller_ip = self.get_current_controller_ip();
+                    info!(
+                        "grpc server proxy cleared, falling back to controller {}",
+                        controller_ip
+                    );
+                    self.current_ip = controller_ip;
+                    self.current_port = self.get_port(false);
+                    self.proxied = false;
+                    return true;
+                };
                 let proxy_port = self.get_proxy_port();
-                let proxy_ip = self.get_proxy_ip().unwrap();
                 if proxy_port != self.current_port || self.current_ip != proxy_ip {
                     info!(
                         "grpc server changed to proxy {} {} from proxy {} {}",

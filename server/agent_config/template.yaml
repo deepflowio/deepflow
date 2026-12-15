@@ -697,7 +697,7 @@ global:
     #     参数，server 下发自己的节点 IP 作为 server 端控制面通信IP。
     #     该参数通常用于 server 端使用负载均衡或虚 IP 对外提供服务的场景。
     # upgrade_from: proxy_controller_ip
-    proxy_controller_ip: "127.0.0.1"
+    proxy_controller_ip: ""
     # type: int
     # name:
     #   en: Controller Port
@@ -4443,8 +4443,8 @@ processors:
           decompress_payload: true
           # type: bool
           # name:
-          #   en: Endpoint Disabled 
-          #   ch: 提取 Endpoint 开关 
+          #   en: Endpoint Disabled
+          #   ch: 提取 Endpoint 开关
           # unit:
           # range: []
           # enum_options: []
@@ -4461,7 +4461,7 @@ processors:
           #     - CREATE TABLE users ( id INT PRIMARY KEY AUTO_INCREMENT, age INT,);
           #     - DROP TABLE users;
           #     - ALTER TABLE users ADD COLUMN phone VARCHAR(20);
-          #     - MySQL Login username 
+          #     - MySQL Login username
           #   ch: |-
           #     关闭后不会提取 SQL 语句中的动作和表名放入 endpoint 中，目前支持从如下 SQL 语句中提取：
           #     - SELECT * FROM users;
@@ -4472,7 +4472,7 @@ processors:
           #     - DROP TABLE users;
           #     - ALTER TABLE users ADD COLUMN phone VARCHAR(20);
           #     - MySQL 登陆用户名
-          endpoint_disabled: false 
+          endpoint_disabled: false
         # type: section
         # name: Grpc
         # description:
@@ -4992,7 +4992,7 @@ processors:
         #
         #     Supports extracting the trace id from the following headers, in the following format:
         #     - traceparent: 00-TRACEID-SPANID-01
-        #     - sw3: SEGMENTID|SPANID|100|100|#IPPORT|#PARENT_ENDPOINT|#ENDPOINT|TRACEID|SAMPLING 
+        #     - sw3: SEGMENTID|SPANID|100|100|#IPPORT|#PARENT_ENDPOINT|#ENDPOINT|TRACEID|SAMPLING
         #     - sw6: 1-TRACEID-SEGMENTID-3-5-2-IPPORT-ENTRYURI-PARENTURI
         #     - sw8: 1-TRACEID-SEGMENTID-3-PARENT_SERVICE-PARENT_INSTANCE-PARENT_ENDPOINT-IPPORT
         #     - uber-trace-id: TRACEID:SPANID:PARENTSPANID:FLAGS
@@ -5005,7 +5005,7 @@ processors:
         #
         #     支持从如下 Header 中提取 trace id，其格式如下:
         #     - traceparent: 00-TRACEID-SPANID-01
-        #     - sw3: SEGMENTID|SPANID|100|100|#IPPORT|#PARENT_ENDPOINT|#ENDPOINT|TRACEID|SAMPLING 
+        #     - sw3: SEGMENTID|SPANID|100|100|#IPPORT|#PARENT_ENDPOINT|#ENDPOINT|TRACEID|SAMPLING
         #     - sw6: 1-TRACEID-SEGMENTID-3-5-2-IPPORT-ENTRYURI-PARENTURI
         #     - sw8: 1-TRACEID-SEGMENTID-3-PARENT_SERVICE-PARENT_INSTANCE-PARENT_ENDPOINT-IPPORT
         #     - uber-trace-id: TRACEID:SPANID:PARENTSPANID:FLAGS
@@ -5042,7 +5042,7 @@ processors:
         #
         #     Supports extracting the span id from the following headers, in the following format:
         #     - traceparent: 00-TRACEID-SPANID-01
-        #     - sw3: SEGMENTID|SPANID|100|100|#IPPORT|#PARENT_ENDPOINT|#ENDPOINT|TRACEID|SAMPLING 
+        #     - sw3: SEGMENTID|SPANID|100|100|#IPPORT|#PARENT_ENDPOINT|#ENDPOINT|TRACEID|SAMPLING
         #     - sw6: 1-TRACEID-SEGMENTID-3-5-2-IPPORT-ENTRYURI-PARENTURI
         #     - sw8: 1-TRACEID-SEGMENTID-3-PARENT_SERVICE-PARENT_INSTANCE-PARENT_ENDPOINT-IPPORT
         #     - uber-trace-id: TRACEID:SPANID:PARENTSPANID:FLAGS
@@ -5055,7 +5055,7 @@ processors:
         #
         #     支持从如下 Header 中提取 span id，其格式如下:
         #     - traceparent: 00-TRACEID-SPANID-01
-        #     - sw3: SEGMENTID|SPANID|100|100|#IPPORT|#PARENT_ENDPOINT|#ENDPOINT|TRACEID|SAMPLING 
+        #     - sw3: SEGMENTID|SPANID|100|100|#IPPORT|#PARENT_ENDPOINT|#ENDPOINT|TRACEID|SAMPLING
         #     - sw6: 1-TRACEID-SEGMENTID-3-5-2-IPPORT-ENTRYURI-PARENTURI
         #     - sw8: 1-TRACEID-SEGMENTID-3-PARENT_SERVICE-PARENT_INSTANCE-PARENT_ENDPOINT-IPPORT
         #     - uber-trace-id: TRACEID:SPANID:PARENTSPANID:FLAGS
@@ -5585,7 +5585,7 @@ processors:
         #     服务端判定优先级从高到低为：
         #     - TCP Flags 中 SYN|ACK、GPID
         #     - L7 层解析
-        #     - `server_ports` 配置 
+        #     - `server_ports` 配置
         #     - Packet 计数（发送包数多的为服务端）
         # upgrade_from: static_config.server-ports
         server_ports: []
