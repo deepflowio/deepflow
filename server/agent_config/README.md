@@ -981,7 +981,7 @@ Upgrade from old version: `proxy_controller_ip`
 ```yaml
 global:
   communication:
-    proxy_controller_ip: 127.0.0.1
+    proxy_controller_ip: ''
 ```
 
 **Schema**:
@@ -6122,7 +6122,7 @@ Currently supports extraction from the following SQL statements:
 - CREATE TABLE users ( id INT PRIMARY KEY AUTO_INCREMENT, age INT,);
 - DROP TABLE users;
 - ALTER TABLE users ADD COLUMN phone VARCHAR(20);
-- MySQL Login username 
+- MySQL Login username
 
 ##### Grpc {#processors.request_log.application_protocol_inference.protocol_special_config.grpc}
 
@@ -6869,7 +6869,7 @@ Fields rewritten by plugins have the highest priority.
 
 Supports extracting the trace id from the following headers, in the following format:
 - traceparent: 00-TRACEID-SPANID-01
-- sw3: SEGMENTID|SPANID|100|100|#IPPORT|#PARENT_ENDPOINT|#ENDPOINT|TRACEID|SAMPLING 
+- sw3: SEGMENTID|SPANID|100|100|#IPPORT|#PARENT_ENDPOINT|#ENDPOINT|TRACEID|SAMPLING
 - sw6: 1-TRACEID-SEGMENTID-3-5-2-IPPORT-ENTRYURI-PARENTURI
 - sw8: 1-TRACEID-SEGMENTID-3-PARENT_SERVICE-PARENT_INSTANCE-PARENT_ENDPOINT-IPPORT
 - uber-trace-id: TRACEID:SPANID:PARENTSPANID:FLAGS
@@ -6941,7 +6941,7 @@ Fields rewritten by plugins have the highest priority.
 
 Supports extracting the span id from the following headers, in the following format:
 - traceparent: 00-TRACEID-SPANID-01
-- sw3: SEGMENTID|SPANID|100|100|#IPPORT|#PARENT_ENDPOINT|#ENDPOINT|TRACEID|SAMPLING 
+- sw3: SEGMENTID|SPANID|100|100|#IPPORT|#PARENT_ENDPOINT|#ENDPOINT|TRACEID|SAMPLING
 - sw6: 1-TRACEID-SEGMENTID-3-5-2-IPPORT-ENTRYURI-PARENTURI
 - sw8: 1-TRACEID-SEGMENTID-3-PARENT_SERVICE-PARENT_INSTANCE-PARENT_ENDPOINT-IPPORT
 - uber-trace-id: TRACEID:SPANID:PARENTSPANID:FLAGS

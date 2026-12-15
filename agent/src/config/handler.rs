@@ -1994,11 +1994,18 @@ impl TryFrom<(Config, UserConfig)> for ModuleConfig {
                 IpAddr::V6(_) => Ipv6Addr::UNSPECIFIED.to_string(),
             }
         };
-        let proxy_controller_ip = if conf.global.communication.proxy_controller_ip.len() > 0 {
-            conf.global.communication.proxy_controller_ip.clone()
-        } else {
-            static_config.controller_ips[0].clone()
-        };
+        let (proxy_controller_ip, proxy_controller_port) =
+            if conf.global.communication.proxy_controller_ip.len() > 0 {
+                (
+                    conf.global.communication.proxy_controller_ip.clone(),
+                    conf.global.communication.proxy_controller_port,
+                )
+            } else {
+                (
+                    static_config.controller_ips[0].clone(),
+                    static_config.controller_port,
+                )
+            };
 
         let max_memory = conf.global.limits.max_memory;
         let af_packet_blocks =
@@ -2110,7 +2117,7 @@ impl TryFrom<(Config, UserConfig)> for ModuleConfig {
                 analyzer_ip: dest_ip.clone(),
                 analyzer_port: conf.global.communication.ingester_port,
                 proxy_controller_ip,
-                proxy_controller_port: conf.global.communication.proxy_controller_port,
+                proxy_controller_port,
                 capture_bpf: conf.inputs.cbpf.af_packet.extra_bpf_filter.clone(),
                 max_memory,
                 af_packet_blocks,
@@ -2515,7 +2522,7 @@ impl TryFrom<(Config, UserConfig)> for ModuleConfig {
             agent_type: conf.global.common.agent_type,
             port_config: PortConfig {
                 analyzer_port: conf.global.communication.ingester_port,
-                proxy_controller_port: conf.global.communication.proxy_controller_port,
+                proxy_controller_port,
             },
         };
         Ok(config)

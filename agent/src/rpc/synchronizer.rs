@@ -104,6 +104,7 @@ pub struct StaticConfig {
     pub capture_mode: pb::PacketCaptureType,
     pub vtap_group_id_request: String,
     pub controller_ip: String,
+    pub controller_port: u16,
 
     pub env: RuntimeEnvironment,
     pub kubernetes_cluster_id: String,
@@ -133,6 +134,7 @@ impl Default for StaticConfig {
             capture_mode: Default::default(),
             vtap_group_id_request: Default::default(),
             controller_ip: Default::default(),
+            controller_port: DEFAULT_CONTROLLER_PORT,
             env: Default::default(),
             kubernetes_cluster_id: Default::default(),
             kubernetes_cluster_name: Default::default(),
@@ -549,12 +551,18 @@ impl Status {
     ) -> (bool, bool, bool) {
         let mut has_invalid_log = false;
 
-        self.proxy_ip = if user_config.global.communication.proxy_controller_ip.len() > 0 {
-            Some(user_config.global.communication.proxy_controller_ip.clone())
+        // proxy_controller_ip 为空表示不启用代理，gRPC 直连 controller：
+        // - proxy_ip 置 None，让 session 使用自身维护的 controller_ips（域名漂移时由
+        //   DomainNameListener 通过 reset_server_ip 热更新），避免回退到启动期快照 IP；
+        // - proxy_port 同步回退到 controller_port，避免下发配置缺省 proxy_controller_port
+        //   时用默认值 30035，与集群内 controller 实际端口（如 20035）错配。
+        if user_config.global.communication.proxy_controller_ip.len() > 0 {
+            self.proxy_ip = Some(user_config.global.communication.proxy_controller_ip.clone());
+            self.proxy_port = user_config.global.communication.proxy_controller_port;
         } else {
-            Some(static_config.controller_ip.clone())
-        };
-        self.proxy_port = user_config.global.communication.proxy_controller_port;
+            self.proxy_ip = None;
+            self.proxy_port = static_config.controller_port;
+        }
         self.sync_interval = user_config.global.communication.proactive_request_interval;
         self.ntp_enabled = user_config.global.ntp.enabled;
         self.ntp_max_interval = user_config.global.ntp.max_drift;
@@ -624,6 +632,7 @@ impl Synchronizer {
         version_info: &'static VersionInfo,
         agent_id: AgentId,
         controller_ip: String,
+        controller_port: u16,
         vtap_group_id_request: String,
         kubernetes_cluster_id: String,
         kubernetes_cluster_name: Option<String>,
@@ -643,6 +652,7 @@ impl Synchronizer {
                 capture_mode: pb::PacketCaptureType::Local,
                 vtap_group_id_request,
                 controller_ip,
+                controller_port,
                 env: RuntimeEnvironment::new(),
                 kubernetes_cluster_id,
                 kubernetes_cluster_name,
