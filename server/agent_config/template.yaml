@@ -773,7 +773,7 @@ global:
     #     参数，server 下发自己的节点 IP 作为 server 端控制面通信IP。
     #     该参数通常用于 server 端使用负载均衡或虚 IP 对外提供服务的场景。
     # upgrade_from: proxy_controller_ip
-    proxy_controller_ip: "127.0.0.1"
+    proxy_controller_ip: ""
     # type: int
     # name:
     #   en: Controller Port

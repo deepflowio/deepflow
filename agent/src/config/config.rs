@@ -2498,7 +2498,7 @@ impl Default for Communication {
         Self {
             proactive_request_interval: Duration::from_secs(60),
             max_escape_duration: Duration::from_secs(3600),
-            proxy_controller_ip: "127.0.0.1".to_string(),
+            proxy_controller_ip: "".to_string(),
             proxy_controller_port: 30035,
             ingester_ip: "".to_string(),
             ingester_port: 30033,

@@ -1047,7 +1047,7 @@ Upgrade from old version: `proxy_controller_ip`
 ```yaml
 global:
   communication:
-    proxy_controller_ip: 127.0.0.1
+    proxy_controller_ip: ''
 ```
 
 **模式**:
@@ -4990,7 +4990,7 @@ inputs:
 
 **标签**:
 
-`hot_update`
+<mark>agent_restart</mark>
 <mark>ee_feature</mark>
 
 **FQCN**:
@@ -11612,3 +11612,4 @@ dev:
 **详细描述**:
 
 未发布的采集器特性可以通过该选项开启。
+

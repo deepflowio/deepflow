@@ -1067,7 +1067,7 @@ Upgrade from old version: `proxy_controller_ip`
 ```yaml
 global:
   communication:
-    proxy_controller_ip: 127.0.0.1
+    proxy_controller_ip: ''
 ```
 
 **Schema**:
@@ -5132,7 +5132,7 @@ will not collect events with a blocking time exceeding 1 hour.
 
 **Tags**:
 
-`hot_update`
+<mark>agent_restart</mark>
 <mark>ee_feature</mark>
 
 **FQCN**:
@@ -5691,8 +5691,9 @@ retired reclaim list.
 
 A retired object continues to consume one entry until its reference
 count reaches zero. Its BCC symbol cache is detached and reclaimed
-independently, so a delayed reference normally retains only the proc-info
-object and its directly accounted data, not the large symbol cache.
+independently, so a delayed reference normally retains only the
+proc-info object and its directly accounted data, not the large symbol
+cache.
 
 The valid range is 1,024 to 262,144 entries, and the default is 65,536.
 On x86_64, one proc-info structure currently occupies about 240 bytes.
@@ -11882,3 +11883,4 @@ dev:
 **Description**:
 
 Unreleased deepflow-agent features can be turned on by setting this switch.
+
