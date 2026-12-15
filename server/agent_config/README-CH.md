@@ -964,7 +964,7 @@ Upgrade from old version: `proxy_controller_ip`
 ```yaml
 global:
   communication:
-    proxy_controller_ip: 127.0.0.1
+    proxy_controller_ip: ''
 ```
 
 **模式**:
@@ -6710,7 +6710,7 @@ processors:
 
 支持从如下 Header 中提取 trace id，其格式如下:
 - traceparent: 00-TRACEID-SPANID-01
-- sw3: SEGMENTID|SPANID|100|100|#IPPORT|#PARENT_ENDPOINT|#ENDPOINT|TRACEID|SAMPLING 
+- sw3: SEGMENTID|SPANID|100|100|#IPPORT|#PARENT_ENDPOINT|#ENDPOINT|TRACEID|SAMPLING
 - sw6: 1-TRACEID-SEGMENTID-3-5-2-IPPORT-ENTRYURI-PARENTURI
 - sw8: 1-TRACEID-SEGMENTID-3-PARENT_SERVICE-PARENT_INSTANCE-PARENT_ENDPOINT-IPPORT
 - uber-trace-id: TRACEID:SPANID:PARENTSPANID:FLAGS
@@ -6781,7 +6781,7 @@ processors:
 
 支持从如下 Header 中提取 span id，其格式如下:
 - traceparent: 00-TRACEID-SPANID-01
-- sw3: SEGMENTID|SPANID|100|100|#IPPORT|#PARENT_ENDPOINT|#ENDPOINT|TRACEID|SAMPLING 
+- sw3: SEGMENTID|SPANID|100|100|#IPPORT|#PARENT_ENDPOINT|#ENDPOINT|TRACEID|SAMPLING
 - sw6: 1-TRACEID-SEGMENTID-3-5-2-IPPORT-ENTRYURI-PARENTURI
 - sw8: 1-TRACEID-SEGMENTID-3-PARENT_SERVICE-PARENT_INSTANCE-PARENT_ENDPOINT-IPPORT
 - uber-trace-id: TRACEID:SPANID:PARENTSPANID:FLAGS
@@ -7504,7 +7504,7 @@ deepflow-agent 有可能会错误的判断长流的方向，如果某个端口�
 服务端判定优先级从高到低为：
 - TCP Flags 中 SYN|ACK、GPID
 - L7 层解析
-- `server_ports` 配置 
+- `server_ports` 配置
 - Packet 计数（发送包数多的为服务端）
 
 ##### 云流量忽略 MAC {#processors.flow_log.conntrack.flow_generation.cloud_traffic_ignore_mac}
