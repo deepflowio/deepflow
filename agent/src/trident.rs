@@ -3644,7 +3644,13 @@ fn build_dispatchers(
                 .vlan_pcp_in_physical_mirror_traffic,
         )
         .tap_typer(tap_typer.clone())
-        .analyzer_dedup_disabled(user_config.inputs.cbpf.tunning.dispatcher_queue_enabled)
+        .analyzer_dedup_disabled(
+            user_config
+                .inputs
+                .cbpf
+                .physical_mirror
+                .packet_dedup_disabled,
+        )
         .flow_output_queue(flow_sender.clone())
         .l7_stats_output_queue(l7_stats_sender.clone())
         .log_output_queue(log_sender.clone())
