@@ -47,6 +47,7 @@
 #include "kernel_maccess.h"
 #include "extended/extended.h"
 #include "profile/perf_profiler.h"
+#include "../memleak.h"
 
 #include "deepflow_ebpfctl_bin.c"
 
@@ -2423,6 +2424,8 @@ int bpf_tracer_init(const char *log_file, bool is_stdout)
 	if ((err = sockopt_register(&match_pids_sockopts)) != ETR_OK)
 		return err;
 	if ((err = sockopt_register(&profiler_unwind_status_sockopts)) != ETR_OK)
+		return err;
+	if ((err = memleak_register_sockopts()) != ETR_OK)
 		return err;
 
 	err = pthread_create(&ctrl_pthread, NULL, (void *)&ctrl_main, NULL);

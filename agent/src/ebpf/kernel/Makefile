@@ -92,6 +92,7 @@ $(BUILD_DIR)/%.elf: %.c
 	$(call compile_elf)
 
 $(BUILD_DIR)/kernel_maccess_check.bpf.elf: include/kernel_maccess.h
+$(BUILD_DIR)/memleak.bpf.elf: ../memleak.h
 
 clean:
 	@rm -f ../user/extended/bpf/*.bpf.elf ../user/extended/bpf/*.bpf.ll

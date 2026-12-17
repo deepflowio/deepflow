@@ -115,6 +115,7 @@ fn set_libtrace_rerun_files() -> Result<()> {
                         match name {
                             "deepflow_jattach_bin.c"
                             | "deepflow_ebpfctl_bin.c"
+                            | "memleak_bpf.c"
                             | "kernel_maccess_check_bpf.c" => return false,
                             _ => (),
                         }

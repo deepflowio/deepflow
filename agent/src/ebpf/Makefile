@@ -75,6 +75,7 @@ LIBTRACE := libtrace.a
 OBJS := user/elf.o \
 	user/utils.o \
 	user/kernel_maccess.o \
+	user/memleak.o \
 	user/kernel_maccess_x86_64.o \
 	user/kernel_maccess_arm64.o \
 	user/symbol.o \
@@ -122,7 +123,7 @@ ifeq ($(GCC_VER_GTE71),1)
 endif
 CFLAGS += $(JAVA_AGENT_MACROS)
 
-CTLSRC := user/utils.c user/ctrl_tracer.c user/ctrl.c user/log.c
+CTLSRC := user/utils.c user/ctrl_tracer.c user/ctrl.c user/log.c user/memleak_report.c
 CTLBIN := deepflow-ebpfctl
 CTLBIN_C := user/deepflow_ebpfctl_bin.c
 
@@ -162,8 +163,9 @@ PERF_PROFILER_ELFS := user/perf_profiler_bpf_common.c \
 	user/perf_profiler_bpf_5_2_plus.c
 
 KERNEL_MACCESS_CHECK_ELF := user/kernel_maccess_check_bpf.c
+MEMLEAK_ELF := user/memleak_bpf.c
 
-ELFFILES := $(SOCKET_TRACE_ELFS) $(PERF_PROFILER_ELFS) $(KERNEL_MACCESS_CHECK_ELF) \
+ELFFILES := $(SOCKET_TRACE_ELFS) $(PERF_PROFILER_ELFS) $(KERNEL_MACCESS_CHECK_ELF) $(MEMLEAK_ELF) \
 	$(AF_PACKET_FANOUT_ELFS) $(TCP_OPTION_TRACING_ELFS)
 
 tools/bintobuffer:
@@ -219,6 +221,11 @@ $(KERNEL_MACCESS_CHECK_ELF): tools/bintobuffer kernel/kernel_maccess_check.bpf.c
 	$(Q)$(MAKE) -C kernel PREFIX=common build/common/kernel_maccess_check.bpf.elf --no-print-directory
 	$(Q)./tools/bintobuffer kernel/build/common/kernel_maccess_check.bpf.elf $@ kernel_maccess_check_common_ebpf_data
 
+$(MEMLEAK_ELF): tools/bintobuffer kernel/memleak.bpf.c memleak.h
+	$(call check_clang)
+	$(Q)$(MAKE) -C kernel PREFIX=common build/common/memleak.bpf.elf --no-print-directory
+	$(Q)./tools/bintobuffer kernel/build/common/memleak.bpf.elf $@ memleak_ebpf_data
+
 $(STATIC_OBJDIR) $(SHARED_OBJDIR):
 	$(call msg,MKDIR,$@)
 	$(Q)mkdir -p $@/user/profile/java
@@ -241,6 +248,7 @@ $(STATIC_OBJDIR)/user/profile/perf_profiler.o: user/profile/perf_profiler.c user
 	$(Q)$(CC) $(CFLAGS) -c $< -o $@
 
 $(STATIC_OBJDIR)/user/kernel_maccess.o: user/kernel_maccess.h kernel/include/kernel_maccess.h $(KERNEL_MACCESS_CHECK_ELF)
+$(STATIC_OBJDIR)/user/memleak.o: memleak.h $(MEMLEAK_ELF)
 $(STATIC_OBJDIR)/user/kernel_maccess_x86_64.o $(STATIC_OBJDIR)/user/kernel_maccess_arm64.o: user/kernel_maccess.h
 $(STATIC_OBJDIR)/user/unwind_tracer.o: user/kernel_maccess.h
 $(STATIC_OBJDIR)/user/load.o $(STATIC_OBJDIR)/user/btf_core.o $(STATIC_OBJDIR)/user/socket.o: user/load.h
@@ -273,7 +281,7 @@ $(CTLBIN_C): $(CTLBIN) tools/bintobuffer
 	$(call msg,CTLBIN_C,$(CTLBIN_C))
 	$(Q)./tools/bintobuffer $(CTLBIN) ./$@ deepflow_ebpfctl_bin 
 
-$(CTLBIN): $(CTLSRC) user/tracer.h
+$(CTLBIN): $(CTLSRC) user/tracer.h memleak.h
 	$(call msg,TOOLS,deepflow-ebpfctl)
 	$(Q)$(CC) $(CFLAGS) --static -g -O2 $(CTLSRC) -o $@ -lelf -lz -lpthread
 

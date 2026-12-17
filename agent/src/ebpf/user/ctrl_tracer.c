@@ -25,6 +25,7 @@
 #include "tracer.h"
 #include "socket.h"
 #include "proc.h"
+#include "../memleak.h"
 
 #define DF_BPF_NAME           "deepflow-ebpfctl"
 #define DF_BPF_VERSION        "v1.0.0"
@@ -60,12 +61,14 @@ struct df_bpf_conf {
 	// For datadump config
 	int interval;
 	int timeout;
+	const char *timeout_arg;
 	u32 older_than;
 	int pid;
 	int fd;
 	int l7_proto;
 	char *ip;
 	unsigned int port;
+	bool port_set;
 
 	// For search datadump files
 	char *match_str;
@@ -143,6 +146,17 @@ static void cpdbg_help(void)
 	fprintf(stderr, "For example:\n");
 	fprintf(stderr, "    %s cpdbg on --timeout 60\n", DF_BPF_NAME);
 	fprintf(stderr, "    %s cpdbg off\n", DF_BPF_NAME);
+}
+
+static void memleak_help(void)
+{
+	fprintf(stderr, "Usage:\n"
+		"    %s memleak on [-p PID] [-t DURATION]\n"
+		"    %s memleak off\n"
+		"    %s memleak show\n"
+		"Without a PID, on traces the agent. Without a duration it runs until off.\n"
+		"Duration units: ms, s, m, h, d (e.g. 1s, 2m, 1.5h). Off keeps the last report.\n",
+		DF_BPF_NAME, DF_BPF_NAME, DF_BPF_NAME);
 }
 
 static void datadump_help(void)
@@ -1246,6 +1260,78 @@ static void print_profiler_unwind_fallback(void)
 	df_bpf_sockopt_msg_free(message);
 }
 
+static int memleak_duration(const char *arg, uint64_t *ns)
+{
+	*ns = 0;
+	if (!arg)
+		return ETR_OK;
+
+	errno = 0;
+	char *unit;
+	long double number = strtold(arg, &unit);
+	if (errno || arg == unit || !(number > 0))
+		return ETR_INVAL;
+
+	uint64_t scale;
+	if (!*unit || !strcmp(unit, "s"))
+		scale = 1000000000ULL;
+	else if (!strcmp(unit, "ms"))
+		scale = 1000000ULL;
+	else if (!strcmp(unit, "m"))
+		scale = 60ULL * 1000000000ULL;
+	else if (!strcmp(unit, "h"))
+		scale = 3600ULL * 1000000000ULL;
+	else if (!strcmp(unit, "d"))
+		scale = 86400ULL * 1000000000ULL;
+	else
+		return ETR_INVAL;
+
+	long double value = number * scale;
+	/* Keep the conversion in range even when long double has 64-bit precision. */
+	if (value < 1 || value >= 0x1p63L)
+		return ETR_INVAL;
+	*ns = (uint64_t)value;
+	return ETR_OK;
+}
+
+static int memleak_do_cmd(struct df_bpf_obj *obj, df_bpf_cmd_t cmd,
+			  struct df_bpf_conf *conf)
+{
+	if (conf->argc || (conf->port_set && (!conf->port || conf->port > INT_MAX || conf->pid)) ||
+	    (cmd != DF_BPF_CMD_ON && (conf->port_set || conf->pid || conf->timeout_arg))) {
+		obj->help();
+		return ETR_INVAL;
+	}
+
+	if (cmd == DF_BPF_CMD_ON || cmd == DF_BPF_CMD_OFF) {
+		struct memleak_control request = {
+			.enable = cmd == DF_BPF_CMD_ON,
+			.pid = conf->pid ? (uint32_t)conf->pid : conf->port,
+		};
+		uint64_t timeout_ns;
+		if (memleak_duration(conf->timeout_arg, &timeout_ns)) {
+			fprintf(stderr, "Invalid memleak duration: %s\n", conf->timeout_arg);
+			return ETR_INVAL;
+		}
+		request.timeout_ns = timeout_ns;
+		int ret = df_bpf_setsockopt(SOCKOPT_SET_MEMLEAK, &request, sizeof(request));
+		if (!ret)
+			printf("memleak %s\n", request.enable ? "on" : "off");
+		return ret;
+	}
+	if (cmd != DF_BPF_CMD_SHOW)
+		return ETR_NOTSUPP;
+
+	struct memleak_report *report = NULL;
+	size_t size = 0;
+	int ret = df_bpf_getsockopt(SOCKOPT_GET_MEMLEAK, NULL, 0, (void **)&report, &size);
+	if (ret)
+		return ret;
+	ret = size == sizeof(*report) ? memleak_print_report(report) : ETR_INVAL;
+	df_bpf_sockopt_msg_free(report);
+	return ret;
+}
+
 static int tracer_do_cmd(struct df_bpf_obj *obj, df_bpf_cmd_t cmd,
 			 struct df_bpf_conf *conf)
 {
@@ -1316,6 +1402,12 @@ struct df_bpf_obj proc_cache_reclaim_obj = {
 	.do_cmd = proc_cache_reclaim_do_cmd,
 };
 
+static struct df_bpf_obj memleak_obj = {
+	.name = "memleak",
+	.help = memleak_help,
+	.do_cmd = memleak_do_cmd,
+};
+
 static void usage(void)
 {
 	fprintf(stderr,
@@ -1323,7 +1415,7 @@ static void usage(void)
 		"    " DF_BPF_NAME " [OPTIONS] OBJECT { COMMAND | help }\n"
 		"Parameters:\n"
 		"    OBJECT  := { tracer socktrace datadump cpdbg match_pids "
-		"proc-cache-reclaim }\n"
+		"proc-cache-reclaim memleak }\n"
 		"    COMMAND := { show list set print}\n"
 		"Options:\n"
 		"    -v, --verbose\n"
@@ -1344,6 +1436,8 @@ static struct df_bpf_obj *df_bpf_obj_get(const char *name)
 		return &match_pids_obj;
 	} else if (strcmp(name, "proc-cache-reclaim") == 0) {
 		return &proc_cache_reclaim_obj;
+	} else if (strcmp(name, "memleak") == 0) {
+		return &memleak_obj;
 	}
 
 	return NULL;
@@ -1438,11 +1532,7 @@ static int parse_args(int argc, char *argv[], struct df_bpf_conf *conf)
 			conf->is_all_files = true;
 			break;
 		case 't':
-			conf->timeout = atoi(optarg);
-			if (conf->timeout <= 0) {
-				fprintf(stderr, "Invalid option: --timeout\n");
-				return -1;
-			}
+			conf->timeout_arg = optarg;
 			break;
 		case 'P':
 			conf->pid = atoi(optarg);
@@ -1575,6 +1665,7 @@ static int parse_args(int argc, char *argv[], struct df_bpf_conf *conf)
 				fprintf(stderr, "Invalid option: --port\n");
 				return -1;
 			}
+			conf->port_set = true;
 			break;
 		case '?':
 		default:
@@ -1593,6 +1684,13 @@ static int parse_args(int argc, char *argv[], struct df_bpf_conf *conf)
 	argv += optind;
 
 	conf->obj = argv[0];
+	if (conf->timeout_arg && strcmp(conf->obj, "memleak")) {
+		conf->timeout = atoi(conf->timeout_arg);
+		if (conf->timeout <= 0) {
+			fprintf(stderr, "Invalid option: --timeout\n");
+			return -1;
+		}
+	}
 	if (argc < 2) {
 		obj = df_bpf_obj_get(conf->obj);
 		if (obj && obj->help)
