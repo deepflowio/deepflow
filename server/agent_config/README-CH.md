@@ -2593,7 +2593,7 @@ Bond 网卡的从网卡列表。
 
 **标签**:
 
-`hot_update`
+<mark>agent_restart</mark>
 
 **FQCN**:
 
