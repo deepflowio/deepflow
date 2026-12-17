@@ -2643,7 +2643,7 @@ The slave interfaces of one bond interface.
 
 **Tags**:
 
-`hot_update`
+<mark>agent_restart</mark>
 
 **FQCN**:
 
