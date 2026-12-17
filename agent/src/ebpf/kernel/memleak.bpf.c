@@ -7,20 +7,6 @@
 #include "include/bpf_base.h"
 #include "../memleak.h"
 
-enum memleak_operation {
-    MEMLEAK_MALLOC,
-    MEMLEAK_CALLOC,
-    MEMLEAK_REALLOC,
-    MEMLEAK_POSIX_MEMALIGN,
-    MEMLEAK_ALIGNED_ALLOC,
-    MEMLEAK_MEMALIGN,
-    MEMLEAK_VALLOC,
-    MEMLEAK_PVALLOC,
-    MEMLEAK_FREE,
-    MEMLEAK_MMAP,
-    MEMLEAK_MUNMAP,
-};
-
 enum memleak_allocation_kind {
     MEMLEAK_HEAP,
     MEMLEAK_MAPPING,
@@ -200,6 +186,7 @@ static_always_inline int memleak_exit(struct pt_regs *ctx, __u32 operation)
         .timestamp_ns = bpf_ktime_get_ns(),
         .stack_id = memleak_get_stack_id(ctx),
         .tid = (__u32)thread,
+        .operation = operation,
     };
     bpf_get_current_comm(alloc.comm, sizeof(alloc.comm));
     if (memleak_allocs__update(&key, &alloc))

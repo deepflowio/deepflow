@@ -480,6 +480,37 @@ done:
 	return g_sys_btime_msecs;
 }
 
+/* Field 22 in proc stat uses clock ticks. The process name may contain spaces. */
+uint64_t get_process_start_ticks(pid_t pid, char *comm, size_t comm_size)
+{
+	char path[64], stat[4096];
+	snprintf(path, sizeof(path), "/proc/%d/stat", pid);
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return 0;
+	ssize_t length = read(fd, stat, sizeof(stat) - 1);
+	close(fd);
+	if (length <= 0)
+		return 0;
+	stat[length] = '\0';
+
+	char *begin = strchr(stat, '('), *end = strrchr(stat, ')');
+	if (!begin || !end || end <= begin || end[1] != ' ' ||
+	    end[2] == 'Z' || end[2] == 'X')
+		return 0;
+
+	if (comm && comm_size)
+		snprintf(comm, comm_size, "%.*s", (int)(end - begin - 1), begin + 1);
+	const char *field = end + 2;
+	for (int i = 3; i < 22; i++) {
+		field = strchr(field, ' ');
+		if (!field)
+			return 0;
+		field++;
+	}
+	return strtoull(field, NULL, 10);
+}
+
 /*
  * Get the start time (in milliseconds) of a given PID.
  */

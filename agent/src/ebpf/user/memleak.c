@@ -50,7 +50,6 @@ struct memleak_session {
 	int stack_fd;
 	int loss_fd;
 	pid_t pid;
-	uint64_t start_time;
 	struct memleak_config config;
 	struct memleak_report report;
 };
@@ -58,37 +57,6 @@ struct memleak_session {
 /* The timer and control socket can access the same session. */
 static pthread_mutex_t session_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct memleak_session *session;
-
-/* Field 22 in proc stat is the start time in clock ticks. The name can contain spaces. */
-static uint64_t process_start(pid_t pid, char *comm)
-{
-	char path[64], stat[4096];
-	snprintf(path, sizeof(path), "/proc/%d/stat", pid);
-	int fd = open(path, O_RDONLY | O_CLOEXEC);
-	if (fd < 0)
-		return 0;
-	ssize_t length = read(fd, stat, sizeof(stat) - 1);
-	close(fd);
-	if (length <= 0)
-		return 0;
-	stat[length] = '\0';
-
-	char *begin = strchr(stat, '('), *end = strrchr(stat, ')');
-	if (!begin || !end || end <= begin || end[1] != ' ' ||
-	    end[2] == 'Z' || end[2] == 'X')
-		return 0;
-
-	if (comm)
-		snprintf(comm, MEMLEAK_COMM_LEN, "%.*s", (int)(end - begin - 1), begin + 1);
-	const char *field = end + 2;
-	for (int i = 3; i < 22; i++) {
-		field = strchr(field, ' ');
-		if (!field)
-			return 0;
-		field++;
-	}
-	return strtoull(field, NULL, 10);
-}
 
 static bool glibc_path(const char *path)
 {
@@ -366,13 +334,14 @@ static int start_session(pid_t pid, uint64_t timeout_ns)
 	if (!pid)
 		pid = getpid();
 	char comm[MEMLEAK_COMM_LEN] = "";
-	uint64_t start_time = process_start(pid, comm);
+	uint64_t start_time = get_process_start_ticks(pid, comm, sizeof(comm));
 	if (!start_time)
 		return ETR_PROC_FAIL;
 	if (session && session->obj) {
-		if (session->pid == pid && session->start_time == start_time)
+		if (session->pid == pid && session->report.start_time_ticks == start_time)
 			return set_timeout(session, timeout_ns);
-		if (process_start(session->pid, NULL) == session->start_time)
+		if (get_process_start_ticks(session->pid, NULL, 0) ==
+		    session->report.start_time_ticks)
 			return ETR_BUSY;
 		stop_probes(session);
 	}
@@ -387,7 +356,7 @@ static int start_session(pid_t pid, uint64_t timeout_ns)
 		goto out;
 
 	s->pid = pid;
-	s->start_time = start_time;
+	s->report.start_time_ticks = start_time;
 	memcpy(s->report.comm, comm, sizeof(comm));
 	s->report.pid = pid;
 	char path[64];
@@ -417,9 +386,12 @@ static int start_session(pid_t pid, uint64_t timeout_ns)
 		goto out;
 	int config_fd = map_fd(s->obj, "__memleak_config");
 	struct ebpf_map *stacks = ebpf_obj__get_map_by_name(s->obj, "__memleak_stacks");
-	if (!stacks || stacks->def.value_size != sizeof(struct memleak_stack))
+	struct ebpf_map *allocs = ebpf_obj__get_map_by_name(s->obj, "__memleak_allocs");
+	if (!stacks || stacks->def.value_size != sizeof(struct memleak_stack) ||
+	    !allocs || allocs->def.value_size != sizeof(struct memleak_alloc))
 		goto out;
 	s->report.stack_value_size = stacks->def.value_size;
+	s->report.alloc_value_size = allocs->def.value_size;
 	s->alloc_fd = dup_map(s->obj, "__memleak_allocs");
 	s->stack_fd = dup_map(s->obj, "__memleak_stacks");
 	s->loss_fd = dup_map(s->obj, "__memleak_losses");
@@ -431,7 +403,7 @@ static int start_session(pid_t pid, uint64_t timeout_ns)
 	ret = attach_hooks(s, locations);
 	if (ret)
 		goto out;
-	if (process_start(pid, NULL) != start_time) {
+	if (get_process_start_ticks(pid, NULL, 0) != start_time) {
 		ret = ETR_PROC_FAIL;
 		goto out;
 	}
@@ -445,6 +417,8 @@ static int start_session(pid_t pid, uint64_t timeout_ns)
 		goto out;
 
 	s->report.state = MEMLEAK_RUNNING;
+	s->report.realtime_offset_ns = gettime(CLOCK_REALTIME, TIME_TYPE_NAN) -
+				       gettime(CLOCK_MONOTONIC, TIME_TYPE_NAN);
 	free_session(session);
 	session = s;
 	s = NULL;
@@ -484,7 +458,8 @@ static int memleak_get(sockoptid_t id, const void *in, size_t size, void **out, 
 
 	pthread_mutex_lock(&session_lock);
 	expire_session();
-	if (session && session->obj && process_start(session->pid, NULL) != session->start_time)
+	if (session && session->obj &&
+	    get_process_start_ticks(session->pid, NULL, 0) != session->report.start_time_ticks)
 		stop_probes(session);
 
 	if (session) {
@@ -497,8 +472,6 @@ static int memleak_get(sockoptid_t id, const void *in, size_t size, void **out, 
 		}
 	}
 	pthread_mutex_unlock(&session_lock);
-	report->realtime_offset_ns = gettime(CLOCK_REALTIME, TIME_TYPE_NAN) -
-				     gettime(CLOCK_MONOTONIC, TIME_TYPE_NAN);
 	*out = report;
 	*out_size = sizeof(*report);
 	return ETR_OK;

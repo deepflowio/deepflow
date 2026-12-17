@@ -9,6 +9,20 @@
 #define MEMLEAK_ALLOC_CAPACITY 1000000
 #define MEMLEAK_STACK_CAPACITY 32768
 
+enum memleak_operation {
+    MEMLEAK_MALLOC,
+    MEMLEAK_CALLOC,
+    MEMLEAK_REALLOC,
+    MEMLEAK_POSIX_MEMALIGN,
+    MEMLEAK_ALIGNED_ALLOC,
+    MEMLEAK_MEMALIGN,
+    MEMLEAK_VALLOC,
+    MEMLEAK_PVALLOC,
+    MEMLEAK_FREE,
+    MEMLEAK_MMAP,
+    MEMLEAK_MUNMAP,
+};
+
 struct memleak_config {
     __u32 enabled;
     __u32 realloc_zero_frees;
@@ -26,6 +40,7 @@ struct memleak_alloc {
     __u64 timestamp_ns;
     __s32 stack_id;
     __u32 tid;
+    __u32 operation;
     char comm[MEMLEAK_COMM_LEN];
 };
 
@@ -55,6 +70,8 @@ struct memleak_report {
     struct memleak_losses losses;
     char comm[MEMLEAK_COMM_LEN];
     __u32 stack_value_size;
+    __u32 alloc_value_size;
+    __u64 start_time_ticks;
 };
 
 struct memleak_control {

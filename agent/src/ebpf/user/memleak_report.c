@@ -4,10 +4,15 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 #include <bcc/compat/linux/bpf.h>
+#ifndef AARCH64_MUSL
+#include <elf.h>
+#include <bcc/bcc_syms.h>
+#endif
 #include "utils.h"
 #include "../memleak.h"
 
@@ -23,6 +28,7 @@ struct group {
 	uint32_t pid;
 	uint32_t tid;
 	int32_t stack_id;
+	uint32_t operation;
 	char comm[MEMLEAK_COMM_LEN];
 };
 
@@ -81,6 +87,8 @@ static int compare_group(const void *a, const void *b)
 	int ret = compare_u64(left->key.tgid, right->key.tgid);
 	if (!ret)
 		ret = compare_u64(left->value.tid, right->value.tid);
+	if (!ret)
+		ret = compare_u64(left->value.operation, right->value.operation);
 	if (!ret)
 		ret = (left->value.stack_id > right->value.stack_id) -
 		      (left->value.stack_id < right->value.stack_id);
@@ -168,6 +176,7 @@ static size_t aggregate(struct allocation *records, size_t count, struct group *
 				.pid = records[i].key.tgid,
 				.tid = value->tid,
 				.stack_id = value->stack_id,
+				.operation = value->operation,
 				.first_ns = UINT64_MAX,
 			};
 		}
@@ -183,29 +192,69 @@ static size_t aggregate(struct allocation *records, size_t count, struct group *
 	return n;
 }
 
-static void print_group(int stack_fd, const struct memleak_report *report, const struct group *group)
+static void print_frame(void *resolver, uint64_t address)
+{
+#ifndef AARCH64_MUSL
+	if (resolver) {
+		struct bcc_symbol symbol = {};
+		int ret = bcc_symcache_resolve(resolver, address, &symbol);
+		const char *name = symbol.demangle_name ? symbol.demangle_name : symbol.name;
+		if (!ret && name && *name) {
+			const char *module = symbol.module ? symbol.module : "unknown";
+			const char *base = strrchr(module, '/');
+			printf("                %s+0x%" PRIx64 " [%s]\n",
+			       name, (uint64_t)symbol.offset, base ? base + 1 : module);
+			bcc_symbol_free_demangle_name(&symbol);
+			return;
+		}
+		bcc_symbol_free_demangle_name(&symbol);
+	}
+#endif
+	puts("                [unknown]");
+}
+
+static const char *hook_name(uint32_t operation)
+{
+	static const char *const names[] = {
+		[MEMLEAK_MALLOC] = "malloc",
+		[MEMLEAK_CALLOC] = "calloc",
+		[MEMLEAK_REALLOC] = "realloc",
+		[MEMLEAK_POSIX_MEMALIGN] = "posix_memalign",
+		[MEMLEAK_ALIGNED_ALLOC] = "aligned_alloc",
+		[MEMLEAK_MEMALIGN] = "memalign",
+		[MEMLEAK_VALLOC] = "valloc",
+		[MEMLEAK_PVALLOC] = "pvalloc",
+		[MEMLEAK_MMAP] = "mmap",
+	};
+	if (operation < sizeof(names) / sizeof(names[0]) && names[operation])
+		return names[operation];
+	return "[unknown]";
+}
+
+static void print_group(int stack_fd, void *resolver, const struct memleak_report *report,
+			const struct group *group)
 {
 	uint64_t realtime_ns = group->first_ns + report->realtime_offset_ns;
 	time_t seconds = realtime_ns / 1000000000ULL;
 	struct tm utc;
 	char time[32] = "?";
 	if (gmtime_r(&seconds, &utc))
-		strftime(time, sizeof(time), "%Y-%m-%dT%H:%M:%S", &utc);
+		strftime(time, sizeof(time), "%Y-%m-%d %H:%M:%S", &utc);
 
-	printf("%s.%03uZ %-9u %-9u %-16.*s %-16.*s %14" PRIu64 " %10u %8d",
-	       time, (unsigned int)(realtime_ns / 1000000ULL % 1000),
-	       group->pid, group->tid, MEMLEAK_COMM_LEN, report->comm,
-	       MEMLEAK_COMM_LEN, group->comm, group->bytes, group->count, group->stack_id);
+	printf("\n[ %s ]  PID %u TID %u PROCESS %.*s THREAD %.*s\n",
+	       time, group->pid, group->tid, MEMLEAK_COMM_LEN, report->comm,
+	       MEMLEAK_COMM_LEN, group->comm);
+	printf("%" PRIu64 " bytes in %u allocations from stack\n", group->bytes, group->count);
+	printf("                %s\n", hook_name(group->operation));
 
 	struct memleak_stack stack;
 	if (group->stack_id < 0 || lookup(stack_fd, &group->stack_id, &stack) < 0 ||
 	    !stack.depth || stack.depth > PERF_MAX_STACK_DEPTH) {
-		printf("  [stack unavailable]\n");
+		puts("                [unknown]");
 		return;
 	}
 	for (size_t i = 0; i < stack.depth; i++)
-		printf(" 0x%" PRIx64, (uint64_t)stack.frames[i]);
-	putchar('\n');
+		print_frame(resolver, stack.frames[i]);
 }
 
 int memleak_print_report(const struct memleak_report *report, unsigned int top)
@@ -214,7 +263,8 @@ int memleak_print_report(const struct memleak_report *report, unsigned int top)
 		puts("memleak off (no session)");
 		return ETR_OK;
 	}
-	if (report->stack_value_size != sizeof(struct memleak_stack))
+	if (report->stack_value_size != sizeof(struct memleak_stack) ||
+	    report->alloc_value_size != sizeof(struct memleak_alloc))
 		return ETR_INVAL;
 
 	int alloc_fd = open_map(report->alloc_map_id);
@@ -222,6 +272,7 @@ int memleak_print_report(const struct memleak_report *report, unsigned int top)
 	int ret = ETR_OK;
 	struct allocation *records = NULL;
 	struct group *groups = NULL;
+	void *resolver = NULL;
 	size_t count = 0;
 	bool partial = false;
 	if (alloc_fd < 0 || stack_fd < 0) {
@@ -250,20 +301,33 @@ int memleak_print_report(const struct memleak_report *report, unsigned int top)
 	printf("memleak %s, target PID %u, %zu outstanding allocations\n",
 	       state, report->pid, count);
 	size_t shown = top && top < n ? top : n;
-	if (top)
-		printf("Showing %zu of %zu groups\n", shown, n);
+	printf("Showing %zu of %zu groups\n", shown, n);
 	if (partial || report->losses.pending || report->losses.allocs)
 		fprintf(stderr,
 			"memleak report may be incomplete (scan limited=%u, pending failures=%llu, allocation failures=%llu)\n",
 			partial, (unsigned long long)report->losses.pending,
 			(unsigned long long)report->losses.allocs);
-	printf("%-24s %-9s %-9s %-16s %-16s %14s %10s %8s  %s\n",
-	       "FIRST_ALLOC_UTC", "HOST_PID", "HOST_TID", "PROCESS", "THREAD", "BYTES",
-	       "ALLOCS", "STACK_ID", "USER_STACK");
+#ifndef AARCH64_MUSL
+	/* Reuse one lazy BCC cache for this target, with no reference in the agent. */
+	if (shown && report->start_time_ticks &&
+	    get_process_start_ticks(report->pid, NULL, 0) == report->start_time_ticks) {
+		struct bcc_symbol_option options = {
+			.use_debug_file = true,
+			.check_debug_file_crc = true,
+			.lazy_symbolize = true,
+			.use_symbol_type = (1U << STT_FUNC) | (1U << STT_GNU_IFUNC),
+		};
+		resolver = bcc_symcache_new(report->pid, &options);
+	}
+#endif
 	for (size_t i = 0; i < shown; i++)
-		print_group(stack_fd, report, &groups[i]);
+		print_group(stack_fd, resolver, report, &groups[i]);
 
 out:
+#ifndef AARCH64_MUSL
+	if (resolver)
+		bcc_free_symcache(resolver, report->pid);
+#endif
 	free(records);
 	free(groups);
 	if (alloc_fd >= 0)

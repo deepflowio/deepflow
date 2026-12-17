@@ -297,6 +297,7 @@ int sysfs_write(const char *file_name, char *v);
 int sysfs_read_num(const char *file_name);
 uint32_t get_sys_uptime(void);
 u64 get_sys_btime_msecs(void);
+uint64_t get_process_start_ticks(pid_t pid, char *comm, size_t comm_size);
 u64 get_process_starttime(pid_t pid);
 int max_rlim_open_files_set(int num);
 int fetch_kernel_version(int *major, int *minor, int *rev, int *num);

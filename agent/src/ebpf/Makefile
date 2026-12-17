@@ -149,6 +149,21 @@ else
     IS_MUSL := 0
 endif
 
+ifneq ($(ARCH)-$(IS_MUSL),aarch64-1)
+    ifeq ($(ARCH)-$(IS_MUSL),x86_64-0)
+        CTL_BCC_ARCHIVE := $(wildcard ../../third_party/bcc/x86_64-linux-gnu/libdeepflow_bcc.a)
+    endif
+    ifeq ($(IS_MUSL),1)
+        CTL_BCC_LIBDIR := -L/usr/$(ARCH)-linux-musl/lib64
+    endif
+    CTL_BCC_LIBS := $(CTL_BCC_LIBDIR) $(or $(CTL_BCC_ARCHIVE),-lbcc) -lstdc++ -ldl -lrt -lm
+endif
+ifeq ($(IS_MUSL),1)
+    CTL_ELF_LIBS := -lelf -lz
+else
+    CTL_ELF_LIBS := $(shell pkg-config --static --libs libelf 2>/dev/null || printf '%s\n' '-lelf -lz')
+endif
+
 all: build
 
 SOCKET_TRACE_ELFS := user/socket_trace_bpf_common.c \
@@ -281,9 +296,9 @@ $(CTLBIN_C): $(CTLBIN) tools/bintobuffer
 	$(call msg,CTLBIN_C,$(CTLBIN_C))
 	$(Q)./tools/bintobuffer $(CTLBIN) ./$@ deepflow_ebpfctl_bin 
 
-$(CTLBIN): $(CTLSRC) user/tracer.h memleak.h
+$(CTLBIN): $(CTLSRC) user/tracer.h memleak.h $(CTL_BCC_ARCHIVE)
 	$(call msg,TOOLS,deepflow-ebpfctl)
-	$(Q)$(CC) $(CFLAGS) --static -g -O2 $(CTLSRC) -o $@ -lelf -lz -lpthread
+	$(Q)$(CC) $(CFLAGS) --static -g -O2 $(CTLSRC) -o $@ $(CTL_BCC_LIBS) $(CTL_ELF_LIBS) -lpthread
 
 $(JAVA_NS_TOOL): tools/java_mnt_ns_version.c
 	$(call msg,TOOLS,$@)
