@@ -58,7 +58,7 @@ struct memleak_control {
 
 #ifndef __BPF_TRACING__
 int memleak_register_sockopts(void);
-int memleak_print_report(const struct memleak_report *report);
+int memleak_print_report(const struct memleak_report *report, unsigned int top);
 #endif
 
 #endif

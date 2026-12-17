@@ -205,7 +205,7 @@ static void print_group(int stack_fd, const struct memleak_report *report, const
 	putchar('\n');
 }
 
-int memleak_print_report(const struct memleak_report *report)
+int memleak_print_report(const struct memleak_report *report, unsigned int top)
 {
 	if (!report->alloc_map_id && !report->stack_map_id) {
 		puts("memleak off (no session)");
@@ -243,6 +243,9 @@ int memleak_print_report(const struct memleak_report *report)
 		state = "off (timed out)";
 	printf("memleak %s, target PID %u, %zu outstanding allocations\n",
 	       state, report->pid, count);
+	size_t shown = top && top < n ? top : n;
+	if (top)
+		printf("Showing %zu of %zu groups\n", shown, n);
 	if (partial || report->losses.pending || report->losses.allocs)
 		fprintf(stderr,
 			"memleak report may be incomplete (scan limited=%u, pending failures=%llu, allocation failures=%llu)\n",
@@ -251,7 +254,7 @@ int memleak_print_report(const struct memleak_report *report)
 	printf("%-24s %-9s %-9s %-16s %-16s %14s %10s %8s  %s\n",
 	       "FIRST_ALLOC_UTC", "HOST_PID", "HOST_TID", "PROCESS", "THREAD", "BYTES",
 	       "ALLOCS", "STACK_ID", "USER_STACK");
-	for (size_t i = 0; i < n; i++)
+	for (size_t i = 0; i < shown; i++)
 		print_group(stack_fd, report, &groups[i]);
 
 out:

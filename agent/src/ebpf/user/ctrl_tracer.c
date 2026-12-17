@@ -34,6 +34,7 @@
 #define TIMEOUT_DEF	      60
 #define PROC_CACHE_RECLAIM_OLDER_THAN_DEF 60
 #define OPT_OLDER_THAN	      1000
+#define OPT_TOP               1001
 
 static char *match_str_def = ".*";
 static char *comm_str_def = "";
@@ -57,6 +58,7 @@ struct df_bpf_conf {
 	int verbose;
 	int stats;
 	int count;
+	unsigned int top;
 
 	// For datadump config
 	int interval;
@@ -153,9 +155,10 @@ static void memleak_help(void)
 	fprintf(stderr, "Usage:\n"
 		"    %s memleak on [-p PID] [-t DURATION]\n"
 		"    %s memleak off\n"
-		"    %s memleak show\n"
+		"    %s memleak show [--top N]\n"
 		"Without a PID, on traces the agent. Without a duration it runs until off.\n"
-		"Duration units: ms, s, m, h, d (e.g. 1s, 2m, 1.5h). Off keeps the last report.\n",
+		"Duration units: ms, s, m, h, d (e.g. 1s, 2m, 1.5h). Off keeps the last report.\n"
+		"--top N shows the N largest groups by outstanding bytes.\n",
 		DF_BPF_NAME, DF_BPF_NAME, DF_BPF_NAME);
 }
 
@@ -1298,7 +1301,8 @@ static int memleak_do_cmd(struct df_bpf_obj *obj, df_bpf_cmd_t cmd,
 			  struct df_bpf_conf *conf)
 {
 	if (conf->argc || (conf->port_set && (!conf->port || conf->port > INT_MAX || conf->pid)) ||
-	    (cmd != DF_BPF_CMD_ON && (conf->port_set || conf->pid || conf->timeout_arg))) {
+	    (cmd != DF_BPF_CMD_ON && (conf->port_set || conf->pid || conf->timeout_arg)) ||
+	    (conf->top && cmd != DF_BPF_CMD_SHOW)) {
 		obj->help();
 		return ETR_INVAL;
 	}
@@ -1327,7 +1331,7 @@ static int memleak_do_cmd(struct df_bpf_obj *obj, df_bpf_cmd_t cmd,
 	int ret = df_bpf_getsockopt(SOCKOPT_GET_MEMLEAK, NULL, 0, (void **)&report, &size);
 	if (ret)
 		return ret;
-	ret = size == sizeof(*report) ? memleak_print_report(report) : ETR_INVAL;
+	ret = size == sizeof(*report) ? memleak_print_report(report, conf->top) : ETR_INVAL;
 	df_bpf_sockopt_msg_free(report);
 	return ret;
 }
@@ -1490,6 +1494,7 @@ static int parse_args(int argc, char *argv[], struct df_bpf_conf *conf)
 		{"ipaddr", required_argument, NULL, 'i'},
 		{"port", required_argument, NULL, 'p'},
 		{"older-than", required_argument, NULL, OPT_OLDER_THAN},
+		{"top", required_argument, NULL, OPT_TOP},
 		{NULL, 0, NULL, 0},
 	};
 
@@ -1571,6 +1576,13 @@ static int parse_args(int argc, char *argv[], struct df_bpf_conf *conf)
 					return -1;
 				}
 				conf->older_than = (u32)value;
+			}
+			break;
+		case OPT_TOP:
+			if (optarg[0] < '0' || optarg[0] > '9' ||
+			    parse_uint_arg(optarg, &conf->top) || !conf->top) {
+				fprintf(stderr, "Invalid --top value. Expected a positive integer.\n");
+				return -1;
 			}
 			break;
 		case 'c':{
@@ -1684,6 +1696,10 @@ static int parse_args(int argc, char *argv[], struct df_bpf_conf *conf)
 	argv += optind;
 
 	conf->obj = argv[0];
+	if (conf->top && strcmp(conf->obj, "memleak")) {
+		fprintf(stderr, "--top is only supported by memleak show.\n");
+		return -1;
+	}
 	if (conf->timeout_arg && strcmp(conf->obj, "memleak")) {
 		conf->timeout = atoi(conf->timeout_arg);
 		if (conf->timeout <= 0) {
