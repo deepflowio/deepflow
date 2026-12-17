@@ -416,6 +416,10 @@ static int start_session(pid_t pid, uint64_t timeout_ns)
 	if (ebpf_obj_load(s->obj))
 		goto out;
 	int config_fd = map_fd(s->obj, "__memleak_config");
+	struct ebpf_map *stacks = ebpf_obj__get_map_by_name(s->obj, "__memleak_stacks");
+	if (!stacks || stacks->def.value_size != sizeof(struct memleak_stack))
+		goto out;
+	s->report.stack_value_size = stacks->def.value_size;
 	s->alloc_fd = dup_map(s->obj, "__memleak_allocs");
 	s->stack_fd = dup_map(s->obj, "__memleak_stacks");
 	s->loss_fd = dup_map(s->obj, "__memleak_losses");

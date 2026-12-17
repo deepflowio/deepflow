@@ -29,6 +29,12 @@ struct memleak_alloc {
     char comm[MEMLEAK_COMM_LEN];
 };
 
+struct memleak_stack {
+    __u64 frames[PERF_MAX_STACK_DEPTH];
+    __u32 depth;
+    __u32 reserved;
+};
+
 struct memleak_losses {
     __u64 pending;
     __u64 allocs;
@@ -48,6 +54,7 @@ struct memleak_report {
     __u64 realtime_offset_ns;
     struct memleak_losses losses;
     char comm[MEMLEAK_COMM_LEN];
+    __u32 stack_value_size;
 };
 
 struct memleak_control {

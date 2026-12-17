@@ -84,6 +84,8 @@ static int compare_group(const void *a, const void *b)
 	if (!ret)
 		ret = (left->value.stack_id > right->value.stack_id) -
 		      (left->value.stack_id < right->value.stack_id);
+	if (!ret && left->value.stack_id < 0)
+		ret = compare_address(a, b);
 	return ret;
 }
 
@@ -156,7 +158,7 @@ static size_t aggregate(struct allocation *records, size_t count, struct group *
 	if (!count)
 		return 0;
 
-	/* The stack map never reuses an ID for different addresses within a session. */
+	/* IDs are reserved once for complete frame sequences by the BPF program. */
 	qsort(records, count, sizeof(*records), compare_group);
 	size_t n = 0;
 	for (size_t i = 0; i < count; i++) {
@@ -195,13 +197,14 @@ static void print_group(int stack_fd, const struct memleak_report *report, const
 	       group->pid, group->tid, MEMLEAK_COMM_LEN, report->comm,
 	       MEMLEAK_COMM_LEN, group->comm, group->bytes, group->count, group->stack_id);
 
-	uint64_t frames[PERF_MAX_STACK_DEPTH];
-	if (group->stack_id < 0 || lookup(stack_fd, &group->stack_id, frames) < 0) {
+	struct memleak_stack stack;
+	if (group->stack_id < 0 || lookup(stack_fd, &group->stack_id, &stack) < 0 ||
+	    !stack.depth || stack.depth > PERF_MAX_STACK_DEPTH) {
 		printf("  [stack unavailable]\n");
 		return;
 	}
-	for (size_t i = 0; i < PERF_MAX_STACK_DEPTH && frames[i]; i++)
-		printf(" 0x%" PRIx64, frames[i]);
+	for (size_t i = 0; i < stack.depth; i++)
+		printf(" 0x%" PRIx64, (uint64_t)stack.frames[i]);
 	putchar('\n');
 }
 
@@ -211,6 +214,9 @@ int memleak_print_report(const struct memleak_report *report, unsigned int top)
 		puts("memleak off (no session)");
 		return ETR_OK;
 	}
+	if (report->stack_value_size != sizeof(struct memleak_stack))
+		return ETR_INVAL;
+
 	int alloc_fd = open_map(report->alloc_map_id);
 	int stack_fd = open_map(report->stack_map_id);
 	int ret = ETR_OK;
