@@ -2756,7 +2756,7 @@ Default value `""` means no extra network namespace (default namespace only).
 
 **Tags**:
 
-`hot_update`
+<mark>agent_restart</mark>
 
 **FQCN**:
 
