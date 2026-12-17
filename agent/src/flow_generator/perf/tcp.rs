@@ -265,16 +265,14 @@ impl SessionPeer {
     }
 
     fn is_retrans_segment(
-        lt: &Option<&mut SeqSegment>,
-        gte: &Option<&mut SeqSegment>,
+        lt: Option<&SeqSegment>,
+        gte: Option<&SeqSegment>,
         seg: &SeqSegment,
     ) -> bool {
         // lt与gte都可能与当前段重叠，必须都检查：
         // 乱序段与gte合并后，重传段的起点可能恰好等于gte.seq，此时lt仍指向更早的段
-        lt.as_ref().is_some_and(|lt| Self::check_retrans(lt, seg))
-            || gte
-                .as_ref()
-                .is_some_and(|gte| Self::check_retrans(gte, seg))
+        lt.is_some_and(|lt| Self::check_retrans(lt, seg))
+            || gte.is_some_and(|gte| Self::check_retrans(gte, seg))
     }
 
     // 如果把SeqSegment看作是sequence number的集合，error可认为是seg与lt或gte相交
@@ -320,7 +318,7 @@ impl SessionPeer {
 
         let (mut lt, mut gte, index) = self.search(&seg);
         let has_gte = gte.is_some();
-        if Self::is_retrans_segment(&lt, &gte, &seg) {
+        if Self::is_retrans_segment(lt.as_deref(), gte.as_deref(), &seg) {
             PacketSeqType::Retrans
         } else if Self::is_error_segment(&lt, &gte, &seg) {
             PacketSeqType::Error
@@ -652,6 +650,48 @@ impl TcpPerf {
         self.ctrl_info = Default::default();
         self.perf_data = Default::default();
         self.handshaking = false;
+    }
+
+    // 处理时间戳过期（stale）的数据包。
+    //
+    // 重组层会把乱序/重传段延迟到后续包之后输出，导致本方向的包时间戳早于
+    // 对方向最后时间戳而命中 stale 门。此时不能简单地只读预判后丢弃：
+    // 补洞段（如 seq 较小但填充了 gte 之前空洞的段）若不更新 seq_list，
+    // 紧随其后的重传段就无法与合并后的 gte 重叠，会被误判为 OutOfOrder，
+    // 最终两个包都被 L7 当作正常请求重复解析。
+    //
+    // 因此对 ESTABLISHED 的有效 payload 包仍执行 assert_seq_number 以维护
+    // seq_list，但只允许 Retrans 产生统计副作用：
+    // - Retrans: 计数并返回 true（调用方抑制 L7）
+    // - 其他类型: seq_list 已更新，但不计 ooo/error，返回 false
+    // 握手包、纯 ACK、payload<=1 不参与 seq 判定，返回 false。
+    fn update_stale_seq(&mut self, p: &MetaPacket, fpd: bool) -> bool {
+        let tcp_data = if let ProtocolData::TcpHeader(tcp_data) = &p.protocol_data {
+            tcp_data
+        } else {
+            return false;
+        };
+        if p.is_syn()
+            || p.is_syn_ack()
+            || p.is_ack()
+            || !p.has_valid_payload(self.reassembly_skip_duplicate_segments)
+        {
+            return false;
+        }
+        let payload = if self.reassembly_skip_duplicate_segments {
+            p.payload_len
+        } else {
+            p.raw_payload_len
+        };
+        let same_dir = if fpd {
+            &mut self.ctrl_info.0
+        } else {
+            &mut self.ctrl_info.1
+        };
+        // 只关心是否为重传：assert_seq_number 会顺带完成 seq_list 的
+        // 插入/合并，使后续重传段能被正确识别。OutOfOrder/Error 的统计
+        // 在这里不做，避免迟到的乱序包虚增 ooo 计数。
+        same_dir.assert_seq_number(tcp_data, payload) == PacketSeqType::Retrans
     }
 
     // packet_direction: true=c2s, false=s2c
@@ -1051,9 +1091,17 @@ impl L4FlowPerf for TcpPerf {
             return Ok(());
         }
 
-        if p.lookup_key.timestamp < self.ctrl_info.0.timestamp
-            || p.lookup_key.timestamp < self.ctrl_info.1.timestamp
-        {
+        // 被 TCP 分段重组延迟的包带旧时间戳到达。仍需维护 seq_list：
+        // 补洞段若因 stale 被跳过，其后的重传段无法与合并后的 gte 重叠而漏判，
+        // 两个包都会被 L7 重复解析。只有确认重传才抑制 L7 并计数。
+        let stale = p.lookup_key.timestamp < self.ctrl_info.0.timestamp
+            || p.lookup_key.timestamp < self.ctrl_info.1.timestamp;
+        if stale && self.update_stale_seq(p, fpd) {
+            self.perf_data.calc_retrans(fpd);
+            return Err(Error::RetransPacket);
+        }
+
+        if stale {
             self.counter
                 .invalid_packet_count
                 .fetch_add(1, Ordering::Relaxed);
