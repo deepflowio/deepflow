@@ -51,7 +51,10 @@ static_always_inline int memleak_enter(struct pt_regs *ctx, __u32 operation,
     __u64 thread = bpf_get_current_pid_tgid();
     __u32 index = 0;
     struct memleak_config *config = memleak_config__lookup(&index);
-    if (!memleak_active(config) || (__u32)thread == config->report_tid)
+    if (!memleak_active(config))
+        return 0;
+    if ((__u32)thread == config->report_tid && operation != MEMLEAK_FREE &&
+        operation != MEMLEAK_REALLOC && operation != MEMLEAK_MUNMAP)
         return 0;
 
     struct memleak_pending_call call = {
@@ -108,7 +111,8 @@ static_always_inline int memleak_exit(struct pt_regs *ctx, __u32 operation)
     struct memleak_pending_call call = *pending;
     memleak_pending__delete(&thread);
     __u32 index = 0;
-    if (!memleak_active(memleak_config__lookup(&index)))
+    struct memleak_config *config = memleak_config__lookup(&index);
+    if (!memleak_active(config))
         return 0;
 
     struct memleak_alloc_key key = {
@@ -133,6 +137,10 @@ static_always_inline int memleak_exit(struct pt_regs *ctx, __u32 operation)
         if (operation == MEMLEAK_MUNMAP)
             return 0;
     }
+
+    // 报告线程仍需释放其他线程已记录的内存，但不记录报告本身的新分配。
+    if ((__u32)thread == config->report_tid)
+        return 0;
 
     if (operation == MEMLEAK_POSIX_MEMALIGN) {
         if ((__s32)result ||
