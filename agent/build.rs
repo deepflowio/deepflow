@@ -151,9 +151,23 @@ fn set_libtrace_rerun_files() -> Result<()> {
 fn set_build_libtrace() -> Result<()> {
     set_libtrace_rerun_files()?;
     let output = match env::var("CARGO_CFG_TARGET_ENV")?.as_str() {
-        "gnu" => Command::new("sh").arg("-c")
-            .arg("cd src/ebpf && make clean && make -j$(nproc) --no-print-directory && make tools --no-print-directory")
-            .output()?,
+        "gnu" => {
+            let mut command = Command::new("sh");
+            // In the build images Cargo sets a devtoolset compiler as its linker.
+            // Use that driver for libtrace and ebpfctl when CC is unset.
+            if env::var_os("CC").is_none() {
+                if let Some(linker) = env::var_os("RUSTC_LINKER") {
+                    let name = Path::new(&linker).file_name().and_then(|name| name.to_str());
+                    if matches!(name, Some("cc" | "gcc" | "clang")) {
+                        command.env("CC", linker);
+                    }
+                }
+            }
+            command
+                .arg("-c")
+                .arg("cd src/ebpf && make clean && make -j$(nproc) --no-print-directory && make tools --no-print-directory")
+                .output()?
+        }
         "musl" => Command::new("sh").arg("-c")
             .arg("cd src/ebpf && make clean && CC=musl-gcc CLANG=musl-clang make -j$(nproc) --no-print-directory && CC=musl-gcc CLANG=musl-clang make tools --no-print-directory")
             .output()?,
