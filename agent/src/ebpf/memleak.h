@@ -42,6 +42,7 @@ struct memleak_alloc {
     __u32 tid;
     __u32 operation;
     char comm[MEMLEAK_COMM_LEN];
+    __u32 reserved;
 };
 
 struct memleak_stack {

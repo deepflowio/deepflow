@@ -150,6 +150,7 @@ static_always_inline int memleak_exit(struct pt_regs *ctx, __u32 operation)
         .stack_id = bpf_get_stackid(ctx, &__memleak_stacks, BPF_F_USER_STACK),
         .tid = (__u32)thread,
         .operation = operation,
+        .reserved = 0,
     };
     bpf_get_current_comm(alloc.comm, sizeof(alloc.comm));
     if (memleak_allocs__update(&key, &alloc))
