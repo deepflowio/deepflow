@@ -54,6 +54,7 @@ struct memleak_session {
 	pid_t pid;
 	struct memleak_config config;
 	struct memleak_report report;
+	bool final_report_pending;
 };
 
 /* The timer and control socket can access the same session. */
@@ -75,6 +76,8 @@ struct memleak_report_job {
 static struct memleak_report_job report_job;
 static pthread_cond_t report_cond = PTHREAD_COND_INITIALIZER;
 static uint32_t report_tid;
+
+static void try_queue_final_report(void);
 
 static bool report_matches(const struct memleak_report_job *job)
 {
@@ -132,6 +135,7 @@ static void *memleak_report_worker(void *unused)
 			ebpf_warning("Generate memleak report failed: %s\n", trace_strerror(ret));
 		report_job.error = ret;
 		report_job.busy = false;
+		try_queue_final_report();
 	}
 	return NULL;
 }
@@ -376,13 +380,21 @@ static int set_timeout(struct memleak_session *s, uint64_t timeout_ns)
 	return ETR_OK;
 }
 
+static void finish_session(enum memleak_state state)
+{
+	if (!session || !session->obj)
+		return;
+	stop_probes(session);
+	session->report.state = state;
+	session->final_report_pending = true;
+	try_queue_final_report();
+}
+
 static void expire_session(void)
 {
 	if (session && session->obj && session->config.deadline_ns &&
-	    gettime(CLOCK_MONOTONIC, TIME_TYPE_NAN) >= session->config.deadline_ns) {
-		stop_probes(session);
-		session->report.state = MEMLEAK_TIMED_OUT;
-	}
+	    gettime(CLOCK_MONOTONIC, TIME_TYPE_NAN) >= session->config.deadline_ns)
+		finish_session(MEMLEAK_TIMED_OUT);
 }
 
 static int memleak_tick(void)
@@ -390,6 +402,7 @@ static int memleak_tick(void)
 	if (pthread_mutex_trylock(&session_lock))
 		return ETR_OK;
 	expire_session();
+	try_queue_final_report();
 	pthread_mutex_unlock(&session_lock);
 	return ETR_OK;
 }
@@ -507,8 +520,8 @@ static int memleak_set(sockoptid_t id, const void *data, size_t size)
 	expire_session();
 	if (cmd->enable)
 		ret = start_session(cmd->pid, cmd->timeout_ns);
-	else if (session)
-		stop_probes(session);
+	else
+		finish_session(MEMLEAK_OFF);
 	pthread_mutex_unlock(&session_lock);
 	return ret;
 }
@@ -552,6 +565,59 @@ static int queue_report(unsigned int top)
 	return ETR_OK;
 }
 
+static int prepare_report(unsigned int top, struct memleak_show_reply *reply)
+{
+	int ret = ETR_OK;
+	reply->state = MEMLEAK_SHOW_GENERATING;
+	if (report_job.busy)
+		return ETR_OK;
+
+	bool matches = report_matches(&report_job) &&
+	    (!report_job.top || report_job.top == top);
+	int fd = open(MEMLEAK_READY_PATH, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+	if (fd >= 0) {
+		struct stat st;
+		if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != geteuid()) {
+			ret = ETR_IO;
+		} else if (st.st_nlink && matches) {
+			reply->state = MEMLEAK_SHOW_READY;
+			reply->device = st.st_dev;
+			reply->inode = st.st_ino;
+			session->final_report_pending = false;
+		} else if (st.st_nlink) {
+			ret = discard_ready_report(fd);
+		}
+		close(fd);
+		if (ret == ETR_INPROGRESS)
+			return ETR_OK;
+		if (ret || reply->state == MEMLEAK_SHOW_READY)
+			return ret;
+	} else if (errno != ENOENT)
+		return ETR_IO;
+	if (matches && report_job.error) {
+		ret = report_job.error;
+		report_job.error = ETR_OK;
+		return ret;
+	}
+	ret = queue_report(top);
+	if (!ret)
+		session->final_report_pending = false;
+	return ret;
+}
+
+static void try_queue_final_report(void)
+{
+	if (!session || !session->final_report_pending || report_job.busy)
+		return;
+	/* 停止后生成完整报告，兼容后续任意 --top 参数。 */
+	struct memleak_show_reply reply = {};
+	int ret = prepare_report(0, &reply);
+	if (ret) {
+		session->final_report_pending = false;
+		ebpf_warning("Queue final memleak report failed: %s\n", trace_strerror(ret));
+	}
+}
+
 static int memleak_get(sockoptid_t id, const void *in, size_t size, void **out, size_t *out_size)
 {
 	if (id != SOCKOPT_GET_MEMLEAK || size != sizeof(uint32_t))
@@ -566,46 +632,9 @@ static int memleak_get(sockoptid_t id, const void *in, size_t size, void **out, 
 	expire_session();
 	if (session && session->obj &&
 	    get_process_start_ticks(session->pid, NULL, 0) != session->report.start_time_ticks)
-		stop_probes(session);
-
-	if (!session)
-		goto out;
-	reply->state = MEMLEAK_SHOW_GENERATING;
-	if (report_job.busy)
-		goto out;
-
-	bool matches = report_matches(&report_job) && report_job.top == top;
-	int fd = open(MEMLEAK_READY_PATH, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-	if (fd >= 0) {
-		struct stat st;
-		if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != geteuid()) {
-			ret = ETR_IO;
-		} else if (st.st_nlink && matches) {
-			reply->state = MEMLEAK_SHOW_READY;
-			reply->device = st.st_dev;
-			reply->inode = st.st_ino;
-		} else if (st.st_nlink) {
-			ret = discard_ready_report(fd);
-		}
-		close(fd);
-		if (ret == ETR_INPROGRESS) {
-			ret = ETR_OK;
-			goto out;
-		}
-		if (ret || reply->state == MEMLEAK_SHOW_READY)
-			goto out;
-	} else if (errno != ENOENT) {
-		ret = ETR_IO;
-		goto out;
-	}
-	if (matches && report_job.error) {
-		ret = report_job.error;
-		report_job.error = ETR_OK;
-		goto out;
-	}
-	ret = queue_report(top);
-
-out:
+		finish_session(MEMLEAK_OFF);
+	if (session)
+		ret = prepare_report(session->final_report_pending ? 0 : top, reply);
 	pthread_mutex_unlock(&session_lock);
 	if (ret) {
 		free(reply);
