@@ -166,7 +166,7 @@ static size_t aggregate(struct allocation *records, size_t count, struct group *
 	if (!count)
 		return 0;
 
-	/* IDs are reserved once for complete frame sequences by the BPF program. */
+	/* 调用栈采集失败的记录按分配地址区分。 */
 	qsort(records, count, sizeof(*records), compare_group);
 	size_t n = 0;
 	for (size_t i = 0; i < count; i++) {
@@ -249,11 +249,11 @@ static void print_group(int stack_fd, void *resolver, const struct memleak_repor
 
 	struct memleak_stack stack;
 	if (group->stack_id < 0 || lookup(stack_fd, &group->stack_id, &stack) < 0 ||
-	    !stack.depth || stack.depth > PERF_MAX_STACK_DEPTH) {
+	    !stack.frames[0]) {
 		puts("                [unknown]");
 		return;
 	}
-	for (size_t i = 0; i < stack.depth; i++)
+	for (size_t i = 0; i < PERF_MAX_STACK_DEPTH && stack.frames[i]; i++)
 		print_frame(resolver, stack.frames[i]);
 }
 

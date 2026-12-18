@@ -46,8 +46,6 @@ struct memleak_alloc {
 
 struct memleak_stack {
     __u64 frames[PERF_MAX_STACK_DEPTH];
-    __u32 depth;
-    __u32 reserved;
 };
 
 struct memleak_losses {

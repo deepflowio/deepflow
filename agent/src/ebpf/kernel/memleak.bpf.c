@@ -24,46 +24,8 @@ struct memleak_pending_call {
 MAP_ARRAY(memleak_config, __u32, struct memleak_config, 1, 0)
 MAP_HASH(memleak_pending, __u64, struct memleak_pending_call, 4096, 0)
 MAP_HASH(memleak_allocs, struct memleak_alloc_key, struct memleak_alloc, MEMLEAK_ALLOC_CAPACITY, 0)
-MAP_PERARRAY(memleak_scratch, __u32, struct memleak_stack, 1, 0)
-MAP_HASH(memleak_ids, struct memleak_stack, __s32, MEMLEAK_STACK_CAPACITY, 0)
-MAP_HASH(memleak_stacks, __s32, struct memleak_stack, MEMLEAK_STACK_CAPACITY, 0)
+MAP_STACK_TRACE(memleak_stacks, MEMLEAK_STACK_CAPACITY, 0)
 MAP_ARRAY(memleak_losses, __u32, struct memleak_losses, 1, 0)
-
-static_always_inline __s32 memleak_get_stack_id(struct pt_regs *ctx)
-{
-    __u32 index = 0;
-    struct memleak_stack *stack = memleak_scratch__lookup(&index);
-    if (!stack)
-        return -ENOMEM;
-
-    // The helper zero-fills the unused frames, so the whole key is comparable.
-    int bytes = bpf_get_stack(ctx, stack->frames, sizeof(stack->frames), BPF_F_USER_STACK);
-    if (bytes <= 0)
-        return bytes ? bytes : -EFAULT;
-    stack->depth = bytes / sizeof(stack->frames[0]);
-
-    __s32 *existing = memleak_ids__lookup(stack);
-    if (existing)
-        return *existing;
-
-    // Reserve an ID without replacing an existing stack, then publish the
-    // reverse lookup from the complete frame sequence to that ID.
-    __s32 id = bpf_get_prandom_u32() & 0x7fffffff;
-    int err = bpf_map_update_elem(&__memleak_stacks, &id, stack, BPF_NOEXIST);
-    if (err == -EEXIST) {
-        id = bpf_get_prandom_u32() & 0x7fffffff;
-        err = bpf_map_update_elem(&__memleak_stacks, &id, stack, BPF_NOEXIST);
-    }
-    if (!err) {
-        err = bpf_map_update_elem(&__memleak_ids, stack, &id, BPF_NOEXIST);
-        if (!err)
-            return id;
-        // This ID was never published. A racing caller may have published its own.
-        memleak_stacks__delete(&id);
-    }
-    existing = memleak_ids__lookup(stack);
-    return existing ? *existing : err;
-}
 
 static_always_inline bool memleak_active(const struct memleak_config *config)
 {
@@ -184,7 +146,8 @@ static_always_inline int memleak_exit(struct pt_regs *ctx, __u32 operation)
     struct memleak_alloc alloc = {
         .size = call.size,
         .timestamp_ns = bpf_ktime_get_ns(),
-        .stack_id = memleak_get_stack_id(ctx),
+        // 完整比较调用栈，发生冲突时保留原有栈，返回的错误由用户态展示。
+        .stack_id = bpf_get_stackid(ctx, &__memleak_stacks, BPF_F_USER_STACK),
         .tid = (__u32)thread,
         .operation = operation,
     };
