@@ -227,11 +227,12 @@ static void print_group(FILE *output, int stack_fd, void *resolver, const struct
 			const struct group *group)
 {
 	uint64_t realtime_ns = group->first_ns + report->realtime_offset_ns;
-	time_t seconds = realtime_ns / 1000000000ULL;
-	struct tm utc;
+	/* 报告统一按北京时间（UTC+8）展示。 */
+	time_t seconds = realtime_ns / 1000000000ULL + 8 * 60 * 60;
+	struct tm beijing_time;
 	char time[32] = "?";
-	if (gmtime_r(&seconds, &utc))
-		strftime(time, sizeof(time), "%Y-%m-%d %H:%M:%S", &utc);
+	if (gmtime_r(&seconds, &beijing_time))
+		strftime(time, sizeof(time), "%Y-%m-%d %H:%M:%S", &beijing_time);
 
 	fprintf(output, "\n[ %s ]  PID %u TID %u PROCESS %.*s THREAD %.*s\n",
 	       time, group->pid, group->tid, MEMLEAK_COMM_LEN, report->comm,
