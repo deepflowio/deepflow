@@ -27,6 +27,8 @@ struct memleak_config {
     __u32 enabled;
     __u32 realloc_zero_frees;
     __u64 deadline_ns;
+    __u32 report_tid;
+    __u32 reserved;
 };
 
 struct memleak_alloc_key {
@@ -61,8 +63,6 @@ enum memleak_state {
 };
 
 struct memleak_report {
-    __u32 alloc_map_id;
-    __u32 stack_map_id;
     __u32 pid;
     __u32 state;
     __u64 realtime_offset_ns;
@@ -80,8 +80,27 @@ struct memleak_control {
 };
 
 #ifndef __BPF_TRACING__
+#include <stdio.h>
+
+#define MEMLEAK_TMP_PATH "/tmp/memleak.tmp"
+#define MEMLEAK_READY_PATH "/tmp/memleak.ready"
+
+enum memleak_show_state {
+    MEMLEAK_SHOW_EMPTY,
+    MEMLEAK_SHOW_GENERATING,
+    MEMLEAK_SHOW_READY,
+};
+
+struct memleak_show_reply {
+    __u32 state;
+    __u32 reserved;
+    __u64 device;
+    __u64 inode;
+};
+
 int memleak_register_sockopts(void);
-int memleak_print_report(const struct memleak_report *report, unsigned int top);
+int memleak_write_report(FILE *output, const struct memleak_report *report,
+                         unsigned int top, int alloc_fd, int stack_fd);
 #endif
 
 #endif

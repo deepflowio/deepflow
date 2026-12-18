@@ -51,7 +51,7 @@ static_always_inline int memleak_enter(struct pt_regs *ctx, __u32 operation,
     __u64 thread = bpf_get_current_pid_tgid();
     __u32 index = 0;
     struct memleak_config *config = memleak_config__lookup(&index);
-    if (!memleak_active(config))
+    if (!memleak_active(config) || (__u32)thread == config->report_tid)
         return 0;
 
     struct memleak_pending_call call = {

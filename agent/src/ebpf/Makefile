@@ -76,6 +76,7 @@ OBJS := user/elf.o \
 	user/utils.o \
 	user/kernel_maccess.o \
 	user/memleak.o \
+	user/memleak_report.o \
 	user/kernel_maccess_x86_64.o \
 	user/kernel_maccess_arm64.o \
 	user/symbol.o \
@@ -123,7 +124,7 @@ ifeq ($(GCC_VER_GTE71),1)
 endif
 CFLAGS += $(JAVA_AGENT_MACROS)
 
-CTLSRC := user/utils.c user/ctrl_tracer.c user/ctrl.c user/log.c user/memleak_report.c
+CTLSRC := user/utils.c user/ctrl_tracer.c user/ctrl.c user/log.c
 CTLBIN := deepflow-ebpfctl
 CTLBIN_C := user/deepflow_ebpfctl_bin.c
 
@@ -147,22 +148,6 @@ ifeq ($(findstring musl,$(CC)),musl)
     endif
 else
     IS_MUSL := 0
-endif
-
-ifeq ($(IS_MUSL),1)
-    CTL_LDFLAGS := --static
-    CTL_LDLIBS := -lelf -lz -lpthread
-    ifneq ($(ARCH),aarch64)
-        CTL_LDLIBS := -L/usr/$(ARCH)-linux-musl/lib64 -lbcc -lstdc++ -ldl -lrt -lm $(CTL_LDLIBS)
-    endif
-else
-    ifeq ($(ARCH),x86_64)
-        CTL_BCC_ARCHIVE := $(wildcard ../../third_party/bcc/x86_64-linux-gnu/libdeepflow_bcc.a)
-    endif
-    CTL_ELF_LIBS := $(shell pkg-config --static --libs libelf 2>/dev/null || printf '%s\n' '-lelf -lz')
-    # Use the same shared C++ runtime as the GNU agent.
-    CTL_LDLIBS := -Wl,-Bstatic $(or $(CTL_BCC_ARCHIVE),-lbcc) $(CTL_ELF_LIBS) \
-        -Wl,-Bdynamic -lstdc++ -ldl -lrt -lm -lpthread
 endif
 
 all: build
@@ -265,6 +250,7 @@ $(STATIC_OBJDIR)/user/profile/perf_profiler.o: user/profile/perf_profiler.c user
 
 $(STATIC_OBJDIR)/user/kernel_maccess.o: user/kernel_maccess.h kernel/include/kernel_maccess.h $(KERNEL_MACCESS_CHECK_ELF)
 $(STATIC_OBJDIR)/user/memleak.o: memleak.h $(MEMLEAK_ELF)
+$(STATIC_OBJDIR)/user/memleak_report.o: memleak.h
 $(STATIC_OBJDIR)/user/kernel_maccess_x86_64.o $(STATIC_OBJDIR)/user/kernel_maccess_arm64.o: user/kernel_maccess.h
 $(STATIC_OBJDIR)/user/unwind_tracer.o: user/kernel_maccess.h
 $(STATIC_OBJDIR)/user/load.o $(STATIC_OBJDIR)/user/btf_core.o $(STATIC_OBJDIR)/user/socket.o: user/load.h
@@ -297,9 +283,9 @@ $(CTLBIN_C): $(CTLBIN) tools/bintobuffer
 	$(call msg,CTLBIN_C,$(CTLBIN_C))
 	$(Q)./tools/bintobuffer $(CTLBIN) ./$@ deepflow_ebpfctl_bin 
 
-$(CTLBIN): Makefile $(CTLSRC) user/tracer.h memleak.h $(CTL_BCC_ARCHIVE)
+$(CTLBIN): Makefile $(CTLSRC) user/tracer.h memleak.h
 	$(call msg,TOOLS,deepflow-ebpfctl)
-	$(Q)$(CC) $(CFLAGS) $(CTL_LDFLAGS) -g -O2 $(CTLSRC) -o $@ $(CTL_LDLIBS)
+	$(Q)$(CC) $(CFLAGS) --static -g -O2 $(CTLSRC) -o $@ -lelf -lz -lpthread
 
 $(JAVA_NS_TOOL): tools/java_mnt_ns_version.c
 	$(call msg,TOOLS,$@)

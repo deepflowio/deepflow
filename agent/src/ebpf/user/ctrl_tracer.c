@@ -18,6 +18,7 @@
 #include <string.h>
 #include <netinet/in.h>
 #include <getopt.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <dirent.h>
 #include <limits.h>
@@ -158,6 +159,7 @@ static void memleak_help(void)
 		"    %s memleak show [--top N]\n"
 		"Without a PID, on traces the agent. Without a duration it runs until off.\n"
 		"Duration units: ms, s, m, h, d (e.g. 1s, 2m, 1.5h). Off keeps the last report.\n"
+		"Show generates the report in the background; run show again to collect it.\n"
 		"--top N shows the N largest groups by outstanding bytes.\n",
 		DF_BPF_NAME, DF_BPF_NAME, DF_BPF_NAME);
 }
@@ -1297,6 +1299,53 @@ static int memleak_duration(const char *arg, uint64_t *ns)
 	return ETR_OK;
 }
 
+static int memleak_read_report(const struct memleak_show_reply *reply)
+{
+	int fd = open(MEMLEAK_READY_PATH, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+	if (fd < 0) {
+		if (errno == ENOENT) {
+			puts("memleak report already consumed, run show again");
+			return ETR_OK;
+		}
+		return ETR_IO;
+	}
+	int ret = ETR_OK;
+	if (flock(fd, LOCK_EX | LOCK_NB)) {
+		if (errno == EWOULDBLOCK)
+			puts("memleak report is being read, run show again");
+		else
+			ret = ETR_IO;
+		goto out;
+	}
+	struct stat st;
+	if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != geteuid()) {
+		ret = ETR_IO;
+		goto out;
+	}
+	if (!st.st_nlink || st.st_dev != reply->device || st.st_ino != reply->inode) {
+		puts("memleak report changed, run show again");
+		goto out;
+	}
+	char buffer[8192];
+	for (;;) {
+		ssize_t n = read(fd, buffer, sizeof(buffer));
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (!n)
+			break;
+		if (n < 0 || fwrite(buffer, 1, n, stdout) != (size_t)n) {
+			ret = ETR_IO;
+			goto out;
+		}
+	}
+	/* 输出成功后，仍持有文件锁时删除已消费的报告。 */
+	if (fflush(stdout) || unlink(MEMLEAK_READY_PATH))
+		ret = ETR_IO;
+out:
+	close(fd);
+	return ret;
+}
+
 static int memleak_do_cmd(struct df_bpf_obj *obj, df_bpf_cmd_t cmd,
 			  struct df_bpf_conf *conf)
 {
@@ -1326,13 +1375,23 @@ static int memleak_do_cmd(struct df_bpf_obj *obj, df_bpf_cmd_t cmd,
 	if (cmd != DF_BPF_CMD_SHOW)
 		return ETR_NOTSUPP;
 
-	struct memleak_report *report = NULL;
+	struct memleak_show_reply *reply = NULL;
+	uint32_t top = conf->top;
 	size_t size = 0;
-	int ret = df_bpf_getsockopt(SOCKOPT_GET_MEMLEAK, NULL, 0, (void **)&report, &size);
+	int ret = df_bpf_getsockopt(SOCKOPT_GET_MEMLEAK, &top, sizeof(top), (void **)&reply, &size);
 	if (ret)
 		return ret;
-	ret = size == sizeof(*report) ? memleak_print_report(report, conf->top) : ETR_INVAL;
-	df_bpf_sockopt_msg_free(report);
+	if (size != sizeof(*reply))
+		ret = ETR_INVAL;
+	else if (reply->state == MEMLEAK_SHOW_READY)
+		ret = memleak_read_report(reply);
+	else if (reply->state == MEMLEAK_SHOW_EMPTY)
+		puts("memleak off (no session)");
+	else if (reply->state == MEMLEAK_SHOW_GENERATING)
+		puts("memleak report generating, run show again");
+	else
+		ret = ETR_INVAL;
+	df_bpf_sockopt_msg_free(reply);
 	return ret;
 }
 
