@@ -149,19 +149,20 @@ else
     IS_MUSL := 0
 endif
 
-ifneq ($(ARCH)-$(IS_MUSL),aarch64-1)
-    ifeq ($(ARCH)-$(IS_MUSL),x86_64-0)
+ifeq ($(IS_MUSL),1)
+    CTL_LDFLAGS := --static
+    CTL_LDLIBS := -lelf -lz -lpthread
+    ifneq ($(ARCH),aarch64)
+        CTL_LDLIBS := -L/usr/$(ARCH)-linux-musl/lib64 -lbcc -lstdc++ -ldl -lrt -lm $(CTL_LDLIBS)
+    endif
+else
+    ifeq ($(ARCH),x86_64)
         CTL_BCC_ARCHIVE := $(wildcard ../../third_party/bcc/x86_64-linux-gnu/libdeepflow_bcc.a)
     endif
-    ifeq ($(IS_MUSL),1)
-        CTL_BCC_LIBDIR := -L/usr/$(ARCH)-linux-musl/lib64
-    endif
-    CTL_BCC_LIBS := $(CTL_BCC_LIBDIR) $(or $(CTL_BCC_ARCHIVE),-lbcc) -lstdc++ -ldl -lrt -lm
-endif
-ifeq ($(IS_MUSL),1)
-    CTL_ELF_LIBS := -lelf -lz
-else
     CTL_ELF_LIBS := $(shell pkg-config --static --libs libelf 2>/dev/null || printf '%s\n' '-lelf -lz')
+    # Use the same shared C++ runtime as the GNU agent.
+    CTL_LDLIBS := -Wl,-Bstatic $(or $(CTL_BCC_ARCHIVE),-lbcc) $(CTL_ELF_LIBS) \
+        -Wl,-Bdynamic -lstdc++ -ldl -lrt -lm -lpthread
 endif
 
 all: build
@@ -296,9 +297,9 @@ $(CTLBIN_C): $(CTLBIN) tools/bintobuffer
 	$(call msg,CTLBIN_C,$(CTLBIN_C))
 	$(Q)./tools/bintobuffer $(CTLBIN) ./$@ deepflow_ebpfctl_bin 
 
-$(CTLBIN): $(CTLSRC) user/tracer.h memleak.h $(CTL_BCC_ARCHIVE)
+$(CTLBIN): Makefile $(CTLSRC) user/tracer.h memleak.h $(CTL_BCC_ARCHIVE)
 	$(call msg,TOOLS,deepflow-ebpfctl)
-	$(Q)$(CC) $(CFLAGS) --static -g -O2 $(CTLSRC) -o $@ $(CTL_BCC_LIBS) $(CTL_ELF_LIBS) -lpthread
+	$(Q)$(CC) $(CFLAGS) $(CTL_LDFLAGS) -g -O2 $(CTLSRC) -o $@ $(CTL_LDLIBS)
 
 $(JAVA_NS_TOOL): tools/java_mnt_ns_version.c
 	$(call msg,TOOLS,$@)
