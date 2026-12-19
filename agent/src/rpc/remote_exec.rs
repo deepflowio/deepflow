@@ -799,7 +799,7 @@ fn username_by_uid(uid: u32) -> Result<String> {
 async fn get_proc_cmdline<P: AsRef<Path>>(pid_path: P) -> std::io::Result<String> {
     let mut pid_path = pid_path.as_ref().to_path_buf();
     pid_path.push("cmdline");
-    let mut cmdline = match tokio::fs::read(&pid_path).await {
+    let cmdline = match tokio::fs::read(&pid_path).await {
         Ok(bytes) => bytes,
         Err(e) => {
             pid_path.pop();
@@ -813,8 +813,11 @@ async fn get_proc_cmdline<P: AsRef<Path>>(pid_path: P) -> std::io::Result<String
             }
         }
     };
+    Ok(format_proc_cmdline(cmdline))
+}
 
-    // remove trailling \0
+fn format_proc_cmdline(mut cmdline: Vec<u8>) -> String {
+    // remove trailing \0
     while let Some(c) = cmdline.pop() {
         if c != b'\0' {
             cmdline.push(c);
@@ -827,7 +830,7 @@ async fn get_proc_cmdline<P: AsRef<Path>>(pid_path: P) -> std::io::Result<String
             *c = b' ';
         }
     }
-    Ok(String::from_utf8(cmdline).unwrap_or_default())
+    String::from_utf8(cmdline).unwrap_or_default()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1020,17 +1023,51 @@ pub fn write_namespace_table<W: Write>(mut w: W, table: &[Namespace]) -> Result<
 }
 
 async fn ls_netns() -> Result<Vec<pb::LinuxNamespace>> {
-    Ok(lsns()
-        .await?
-        .into_iter()
-        .filter_map(|ns| {
-            if ns.ty == NsType::Net {
-                Some(pb::LinuxNamespace::from(ns))
-            } else {
-                None
+    tokio::task::spawn_blocking(|| {
+        // 先按网络命名空间分组，每个命名空间只读取一个有效进程的信息。
+        let proc_cache =
+            public::netns::get_proc_cache().map_err(|e| Error::SyscallFailed(e.to_string()))?;
+        let mut namespaces = Vec::with_capacity(proc_cache.len());
+        for (id, mut pids) in proc_cache {
+            pids.sort_unstable();
+            let nprocs = pids.len();
+            for pid in pids {
+                let path = Path::new(public::netns::PROC_PATH).join(pid.to_string());
+                let Ok(metadata) = std::fs::metadata(&path) else {
+                    continue;
+                };
+                let Ok(cmdline) = std::fs::read(path.join("cmdline"))
+                    .or_else(|_| std::fs::read(path.join("comm")))
+                else {
+                    continue;
+                };
+                // 确认代表进程仍属于该网络命名空间，失效时尝试下一个 PID。
+                let Ok(ns_metadata) = std::fs::metadata(path.join("ns/net")) else {
+                    continue;
+                };
+                if ns_metadata.ino() != id {
+                    continue;
+                }
+                let user =
+                    username_by_uid(metadata.uid()).unwrap_or_else(|_| metadata.uid().to_string());
+                namespaces.push(
+                    Namespace {
+                        id,
+                        ty: NsType::Net,
+                        nprocs,
+                        pid,
+                        user,
+                        command: format_proc_cmdline(cmdline),
+                    }
+                    .into(),
+                );
+                break;
             }
-        })
-        .collect())
+        }
+        Ok(namespaces)
+    })
+    .await
+    .map_err(|e| Error::SyscallFailed(e.to_string()))?
 }
 
 async fn lsns_command() -> Result<Output> {
