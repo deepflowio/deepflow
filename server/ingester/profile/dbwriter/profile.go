@@ -249,9 +249,9 @@ func (p *InProcessProfile) Clone() *InProcessProfile {
 	c := AcquireInProcess()
 	*c = *p
 	c.TagNames = make([]string, len(p.TagNames))
-	copy(p.TagNames, p.TagNames)
+	copy(c.TagNames, p.TagNames)
 	c.TagValues = make([]string, len(p.TagValues))
-	copy(p.TagValues, p.TagValues)
+	copy(c.TagValues, p.TagValues)
 	return c
 }
 
