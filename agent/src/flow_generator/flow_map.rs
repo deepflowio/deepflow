@@ -1779,6 +1779,14 @@ impl FlowMap {
                             // Here we determine whether to reverse flow.
                             self.rectify_flow_direction(node, packet, is_first_packet);
                         }
+                        // init_flow 里的 eBPF 反转与上面的 rectify_flow_direction 都会把
+                        // tap_side 重置为 Rest，但不会同步 directions。L7Stats 的 MiniFlow
+                        // 直接拷贝 flow.directions，必须在采集指标前重算，否则响应会落到
+                        // 反转前的观测点（endpoint 也可能匹配不上）。
+                        node.tagged_flow.flow.set_tap_side(
+                            flow_config.agent_type,
+                            flow_config.cloud_gateway_traffic,
+                        );
 
                         let flow_id = node.tagged_flow.flow.flow_id;
                         let (mut l7_perf_stats, l7_protocol) = log.copy_and_reset_l7_perf_data();
@@ -2128,6 +2136,11 @@ impl FlowMap {
 
         // 统计数据输出前矫正流方向
         self.update_flow_direction(&mut node, meta_packet);
+        // update_flow_direction 可能反转流，reverse() 只把 tap_side 置 Rest 而不更新
+        // directions；关闭快照的 MiniFlow 直接拷贝 directions，必须在复制前重算。
+        node.tagged_flow
+            .flow
+            .set_tap_side(config.flow.agent_type, config.flow.cloud_gateway_traffic);
 
         let mut flow = &mut node.tagged_flow.flow;
         let cached_l7_perf_stats = if config.flow.collector_enabled {
