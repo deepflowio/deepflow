@@ -1509,7 +1509,11 @@ impl Segment for MetaPacket<'static> {
     }
 
     fn get_payload_length(&self) -> u16 {
-        self.l4_payload_len
+        if let Some(payload) = self.get_l4_payload() {
+            self.l4_payload_len.min(payload.len() as u16)
+        } else {
+            0
+        }
     }
 }
 
@@ -1664,8 +1668,7 @@ mod tests {
         // 实际负载 1000 字节，仅采集到 500 字节：按采集到的长度解析。
         let pkt = captured_packet(&[b'a'; 1000], 554, 10);
         assert_eq!(pkt.get_l4_payload().unwrap().len(), 500);
-        // TCP Seq 仍按 IP 报文中的实际负载长度推进。
-        assert_eq!(pkt.get_payload_length(), 1000);
+        assert_eq!(pkt.get_payload_length(), 500);
     }
 
     #[test]
