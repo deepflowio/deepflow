@@ -577,8 +577,11 @@ impl<'a> MetaPacket<'a> {
             + self.l2_l3_opt_size as usize
             + self.l4_opt_size as usize;
         if let Some(raw) = self.raw.as_ref() {
-            if raw.len() > packet_header_size {
-                return Some(&raw[packet_header_size..]);
+            // packet_len 由 IP 报文长度计算并包含 TSO 校准，是实际正文结束位置；
+            // 采集缓冲区可能带填充或被截断，取两者较小值再扣除协议头。
+            let payload_end = (self.packet_len as usize).min(raw.len());
+            if payload_end > packet_header_size {
+                return Some(&raw[packet_header_size..payload_end]);
             }
         }
         None
@@ -1487,11 +1490,13 @@ impl Segment for MetaPacket<'static> {
     }
 
     fn merge_segments(&mut self, payload: &[u8]) {
-        if let Some(raw) = self.raw.as_mut() {
-            raw.append(payload);
+        if let Some(RawPacket::OwnedVec(raw)) = self.raw.as_mut() {
+            let payload_end = self.packet_len as usize;
+            raw.truncate(payload_end);
+            raw.extend_from_slice(payload);
             self.packet_len += payload.len() as u32;
-            self.payload_len += payload.len() as u16;
-            self.l4_payload_len += payload.len() as u16;
+            self.payload_len = self.payload_len.saturating_add(payload.len() as u16);
+            self.l4_payload_len = self.l4_payload_len.saturating_add(payload.len() as u16);
         }
     }
 
@@ -1612,6 +1617,69 @@ impl<'a> TryFrom<PcapData<'a>> for MetaPacket<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 构造 IPv4/TCP 采集报文：total_len 表示实际报文长度，raw_len 表示采集缓冲区长度。
+    fn tcp_packet(payload: &[u8], raw_len: usize, seq: u32) -> Vec<u8> {
+        assert!(raw_len >= 54);
+        let mut raw = vec![0u8; raw_len];
+        raw[12..14].copy_from_slice(&[8, 0]);
+        raw[14] = 0x45;
+        raw[16..18].copy_from_slice(&((40 + payload.len()) as u16).to_be_bytes());
+        raw[23] = 6;
+        raw[26..30].copy_from_slice(&1u32.to_be_bytes());
+        raw[30..34].copy_from_slice(&2u32.to_be_bytes());
+        raw[34..36].copy_from_slice(&12345u16.to_be_bytes());
+        raw[36..38].copy_from_slice(&9988u16.to_be_bytes());
+        raw[38..42].copy_from_slice(&seq.to_be_bytes());
+        raw[46] = 0x50;
+        raw[47] = 0x18;
+        let end = 54 + payload.len().min(raw_len - 54);
+        raw[54..end].copy_from_slice(&payload[..end - 54]);
+        raw
+    }
+
+    fn captured_packet(payload: &[u8], raw_len: usize, seq: u32) -> MetaPacket<'static> {
+        let raw = tcp_packet(payload, raw_len, seq);
+        let mut packet = MetaPacket::default();
+        packet
+            .update(raw, false, false, Duration::from_micros(1000), raw_len)
+            .unwrap();
+        packet
+    }
+
+    #[test]
+    fn l4_payload_excludes_padding_and_capture_truncation() {
+        use packet_segmentation_reassembly::Segment;
+
+        // 纯 ACK 带 16 字节填充：实际负载 0 字节。
+        let pkt = captured_packet(&[], 70, 10);
+        assert!(pkt.get_l4_payload().is_none());
+        assert_eq!(pkt.get_payload_length(), 0);
+
+        // 3 字节负载 + 3 字节填充。
+        let pkt = captured_packet(b"GET", 60, 10);
+        assert_eq!(pkt.get_l4_payload().unwrap(), &b"GET"[..]);
+        assert_eq!(pkt.get_payload_length(), 3);
+
+        // 实际负载 1000 字节，仅采集到 500 字节：按采集到的长度解析。
+        let pkt = captured_packet(&[b'a'; 1000], 554, 10);
+        assert_eq!(pkt.get_l4_payload().unwrap().len(), 500);
+        // TCP Seq 仍按 IP 报文中的实际负载长度推进。
+        assert_eq!(pkt.get_payload_length(), 1000);
+    }
+
+    #[test]
+    fn merge_segments_trims_padding_before_append() {
+        use packet_segmentation_reassembly::Segment;
+
+        let mut first = captured_packet(b"AAAA", 64, 10); // 6 字节填充
+        let second = captured_packet(b"BBBB", 58, 14);
+        first.merge_segments(second.get_l4_payload().unwrap());
+
+        assert_eq!(first.get_l4_payload().unwrap(), &b"AAAABBBB"[..]);
+        assert_eq!(first.get_payload_length(), 8);
+        assert_eq!(first.next_tcp_seq(), 18);
+    }
 
     #[test]
     fn get_pkt_size() {
