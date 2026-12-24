@@ -1966,19 +1966,25 @@ inputs:
 
 **详细描述**:
 
-用于指定为特定进程开启的高级功能列表。
+用于为特定进程开启或禁用高级功能，也可通过 rewrite_name 改写上报的进程名称（支持按命令行、进程名或进程标签重命名）。
 
-匹配器将自上而下地遍历匹配规则，所以较前的规则将会被优先匹配。
+匹配器将自上而下地遍历匹配规则，所以较前的规则将会被优先匹配；同一功能下按 PID 合并匹配结果，后命中且名称不同于原始进程名的结果可覆盖前面的改名。
 当 match_type 为 parent_process_name 时，匹配器将会递归地查找父进程名且忽略 rewrite_name 选项。
 rewrite_name 可定义为正则表达式捕获组索引，或 windows 风格的环境变量。
 例如：`$1-py-script-%HOSTNAME%` 中的 $1 将会替换正则表达式捕获到的第一组内容，并替换 HOSTNAME 环境变量。
+当 match_type 为 tag 时，Agent 将每条标签按 `key:value` 拼接后做正则匹配，首次命中后可用捕获组重命名，
+例如 `^container_name:(.+)$` 配合 `rewrite_name: '$1'` 可将进程名改为容器名，原始 `process_name` 保持不变。
 
 配置键：
-- match_regex: 用于匹配进程的表达式，缺省值为 `""`。
+- match_regex: 用于匹配进程的表达式，缺省值为 `""`。当 match_type 为 tag 时，对每条 `key:value` 拼接串做正则匹配，
+  首次命中即停止，捕获组可供 rewrite_name 引用。
 - match_type: 被用于正则表达式匹配的对象，缺省值为 `process_name`，可选项为：
   [process_name, cmdline, cmdline_with_args, parent_process_name, tag]
+  tag 表示匹配 `inputs.proc.tag_extraction.script_command` 读取的进程标签。
 - ignore: 是否要忽略匹配到的进程，缺省值为 `false`
-- rewrite_name: 使用正则替换匹配到的进程名或命令行，缺省值为 `""` 表示不做替换。
+- rewrite_name: 使用正则替换匹配到的进程名或命令行，缺省值为 `""` 表示只筛选不替换。
+  支持捕获组（`$1`、`$2`、`${NAME}`）和 windows 风格环境变量（`%VAR%`）；match_type 为 tag 时同样支持捕获组替换，
+  替换结果为空时保留匹配前的名称。
 - enabled_features: 为匹配到的进程开启的特性列表，可选项如下
   - proc.gprocess_info（注意确认 `inputs.proc.enabled` 已配置为 **true**）
   - proc.golang_symbol_table（注意确认 `inputs.proc.symbol_table.golang_specific.enabled` 已配置为 **true**）
@@ -2015,6 +2021,12 @@ inputs:
     - match_regex: .+ # 可使用冒号连接需要匹配的 tag key 与 value
                       # i.e.: `app:.+` 表示匹配所有具有 `app` tag 的进程
       match_type: tag
+    # 通过进程标签重命名：将标签值作为进程显示名，`process_name` 保持原始进程名
+    - match_regex: '^container_name:(.+)$' # `container_name:kubewps` 中 $1 为 kubewps
+      match_type: tag
+      rewrite_name: '$1'
+      only_in_container: true
+      enabled_features: [proc.gprocess_info]
 ```
 
 #### 匹配正则表达式 {#inputs.proc.process_matcher.match_regex}
@@ -2044,7 +2056,8 @@ inputs:
 
 **详细描述**:
 
-匹配正则表达式。
+匹配正则表达式。当 `match_type` 为 `tag` 时，会对进程标签按 `key:value` 拼接后的字符串逐条匹配（首次命中即停止），
+捕获组可供 `rewrite_name` 引用，例如 `^container_name:(.+)$`。
 
 #### 匹配类型 {#inputs.proc.process_matcher.match_type}
 
@@ -2082,7 +2095,8 @@ inputs:
 
 **详细描述**:
 
-匹配类型。
+匹配类型。`tag` 表示对 `inputs.proc.tag_extraction.script_command` 读取的进程标签，
+按 `key:value` 拼接后做正则匹配（首次命中即停止），并支持通过 `rewrite_name` 重命名。
 
 #### 匹配语言 {#inputs.proc.process_matcher.match_languages}
 
@@ -2259,7 +2273,10 @@ inputs:
 
 **详细描述**:
 
-匹配后的新名称。
+匹配后的新名称。支持正则捕获组（`$1`、`$2`、`${NAME}`）和 windows 风格环境变量（`%VAR%`，
+展开的是 Agent 自身环境变量）。当 `match_type` 为 `tag` 时，捕获组取自命中的 `key:value` 标签串，
+例如 `^container_name:(.+)$` 配合 `rewrite_name: '$1'` 可将进程名改为容器名；
+留空或替换结果为空时保留匹配前的名称，仅做筛选。
 
 #### 开启功能列表 {#inputs.proc.process_matcher.enabled_features}
 

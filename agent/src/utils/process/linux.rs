@@ -34,7 +34,7 @@ use log::{debug, error, info, trace};
 use nix::sys::utsname::uname;
 use procfs::process::all_processes_with_root;
 
-use crate::config::ProcessMatcher;
+use crate::config::{Proc, ProcessMatcher};
 use crate::platform::{get_os_app_tag_by_exec, ProcessData, ProcessDataOp};
 
 //返回当前进程占用内存RSS单位（字节）
@@ -507,7 +507,10 @@ impl ProcessListener {
             process_datas.sort_by_key(|x| x.pid);
             process_datas.merge_and_dedup();
 
-            if pids != value.pids {
+            if pids != value.pids
+                || (key.as_str() == Proc::FEATURE_GPROCESS_INFO
+                    && process_datas != value.process_datas)
+            {
                 debug!("Feature {} update {} pids {:?}.", key, pids.len(), pids);
                 value.callback.as_ref().unwrap()(&pids, &process_datas);
                 value.pids = pids;

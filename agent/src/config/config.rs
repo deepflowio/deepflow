@@ -536,7 +536,10 @@ impl ProcessMatcher {
                     let mut found = None;
                     for tag_kv in tag.tags.iter() {
                         let composed = format!("{}:{}", &tag_kv.key, &tag_kv.value);
-                        if self.match_regex.is_match(&composed.as_str()) {
+                        if match_replace_fn(&self.match_regex, self.ignore, &composed, &replace) {
+                            if process_data.name.is_empty() {
+                                process_data.name.clone_from(&pdata.name);
+                            }
                             found = Some(process_data);
                             break;
                         }
@@ -602,6 +605,10 @@ pub struct Proc {
     pub symbol_table: SymbolTable,
 }
 
+impl Proc {
+    pub const FEATURE_GPROCESS_INFO: &'static str = "proc.gprocess_info";
+}
+
 impl Default for Proc {
     fn default() -> Self {
         let mut p = Self {
@@ -630,7 +637,7 @@ impl Default for Proc {
                     rewrite_name: "$3".to_string(),
                     enabled_features: vec![
                         "ebpf.profile.on_cpu".to_string(),
-                        "proc.gprocess_info".to_string(),
+                        Self::FEATURE_GPROCESS_INFO.to_string(),
                     ],
                     ..Default::default()
                 },
@@ -641,7 +648,7 @@ impl Default for Proc {
                     rewrite_name: "$4".to_string(),
                     enabled_features: vec![
                         "ebpf.profile.on_cpu".to_string(),
-                        "proc.gprocess_info".to_string(),
+                        Self::FEATURE_GPROCESS_INFO.to_string(),
                     ],
                     ..Default::default()
                 },
@@ -650,13 +657,13 @@ impl Default for Proc {
                     only_in_container: false,
                     enabled_features: vec![
                         "ebpf.profile.on_cpu".to_string(),
-                        "proc.gprocess_info".to_string(),
+                        Self::FEATURE_GPROCESS_INFO.to_string(),
                     ],
                     ..Default::default()
                 },
                 ProcessMatcher {
                     match_regex: Regex::new(".*").unwrap(),
-                    enabled_features: vec!["proc.gprocess_info".to_string()],
+                    enabled_features: vec![Self::FEATURE_GPROCESS_INFO.to_string()],
                     ..Default::default()
                 },
             ],
