@@ -26,7 +26,6 @@ import (
 
 	ccommon "github.com/deepflowio/deepflow/server/controller/common"
 	mysql "github.com/deepflowio/deepflow/server/controller/db/metadb"
-	mysqlmodel "github.com/deepflowio/deepflow/server/controller/db/metadb/model"
 	"github.com/deepflowio/deepflow/server/controller/genesis/common"
 	"github.com/deepflowio/deepflow/server/controller/genesis/config"
 	"github.com/deepflowio/deepflow/server/controller/model"
@@ -251,20 +250,32 @@ func (s *SyncStorage) refreshDatabase() {
 				log.Errorf("get mysql session failed: %s", err.Error(), logger.NewORGPrefix(orgID))
 				continue
 			}
-			vTaps := []mysqlmodel.VTap{}
-			vTapIDs := map[int]bool{}
+			vTaps := []mysql.VTap{}
+			err = db.Find(&vTaps).Error
+			if err != nil {
+				log.Error(err)
+				continue
+			}
+
 			storages := []model.GenesisStorage{}
-			invalidStorages := []model.GenesisStorage{}
-			db.Select("id").Find(&vTaps)
-			db.Where("node_ip = ?", s.nodeIP).Find(&storages)
+			err = db.Where("node_ip = ?", s.nodeIP).Find(&storages).Error
+			if err != nil {
+				log.Error(err)
+				continue
+			}
+
+			vTapIDs := map[int]bool{}
 			for _, v := range vTaps {
 				vTapIDs[v.ID] = false
 			}
+
+			invalidStorages := []model.GenesisStorage{}
 			for _, s := range storages {
 				if _, ok := vTapIDs[int(s.VtapID)]; !ok {
 					invalidStorages = append(invalidStorages, s)
 				}
 			}
+
 			if len(invalidStorages) > 0 {
 				err := db.Delete(&invalidStorages).Error
 				if err != nil {
