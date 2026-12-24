@@ -18,11 +18,13 @@ package vtap
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"time"
 
 	logging "github.com/op/go-logging"
+	"gorm.io/gorm"
 
 	"github.com/deepflowio/deepflow/server/controller/common"
 	"github.com/deepflowio/deepflow/server/controller/db/mysql"
@@ -98,14 +100,28 @@ func (v *VTapCheck) launchServerCheck() {
 
 	log.Debug("vtap launch_server check start")
 
-	mysql.Db.Find(&vtaps)
+	err := mysql.Db.Find(&vtaps).Error
+	if err != nil {
+		log.Error(err)
+		return
+	}
 	for _, vtap := range vtaps {
 		switch vtap.Type {
 		case common.VTAP_TYPE_WORKLOAD_V:
 			var vm mysql.VM
-			if ret := mysql.Db.Where("lcuuid = ?", vtap.Lcuuid).First(&vm); ret.Error != nil {
-				log.Infof("delete vtap: %s %s, because no related vm", vtap.Name, vtap.Lcuuid)
-				mysql.Db.Delete(&vtap)
+			err := mysql.Db.Where("lcuuid = ?", vtap.Lcuuid).First(&vm).Error
+			if err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					log.Infof("delete vtap: %s %s, because no related vm", vtap.Name, vtap.Lcuuid)
+					err = mysql.Db.Delete(&vtap).Error
+					if err != nil {
+						log.Error(err)
+						return
+					}
+				} else {
+					log.Error(err)
+					return
+				}
 			} else {
 				vtapName := reg.ReplaceAllString(fmt.Sprintf("%s-W%d", vm.Name, vm.ID), "-")
 				// check and update name
@@ -114,7 +130,11 @@ func (v *VTapCheck) launchServerCheck() {
 						"update vtap (%s) name from %s to %s",
 						vtap.Lcuuid, vtap.Name, vtapName,
 					)
-					mysql.Db.Model(&vtap).Update("name", vtapName)
+					err = mysql.Db.Model(&vtap).Update("name", vtapName).Error
+					if err != nil {
+						log.Error(err)
+						return
+					}
 				}
 				// check and update launch_server_id
 				if vtap.LaunchServerID != vm.ID {
@@ -122,7 +142,11 @@ func (v *VTapCheck) launchServerCheck() {
 						"update vtap (%s) launch_server_id from %d to %d",
 						vtap.Lcuuid, vtap.LaunchServerID, vm.ID,
 					)
-					mysql.Db.Model(&vtap).Update("launch_server_id", vm.ID)
+					err = mysql.Db.Model(&vtap).Update("launch_server_id", vm.ID).Error
+					if err != nil {
+						log.Error(err)
+						return
+					}
 				}
 				// check and update region
 				if vtap.Region != vm.Region {
@@ -130,15 +154,29 @@ func (v *VTapCheck) launchServerCheck() {
 						"update vtap (%s) region from %s to %s",
 						vtap.Lcuuid, vtap.Region, vm.Region,
 					)
-					mysql.Db.Model(&vtap).Update("region", vm.Region)
+					err = mysql.Db.Model(&vtap).Update("region", vm.Region).Error
+					if err != nil {
+						log.Error(err)
+						return
+					}
 				}
 			}
 
 		case common.VTAP_TYPE_KVM, common.VTAP_TYPE_ESXI, common.VTAP_TYPE_HYPER_V:
 			var host mysql.Host
-			if ret := mysql.Db.Where("ip = ?", vtap.LaunchServer).First(&host); ret.Error != nil {
-				log.Infof("delete vtap: %s %s", vtap.Name, vtap.Lcuuid)
-				mysql.Db.Delete(&vtap)
+			err := mysql.Db.Where("ip = ?", vtap.LaunchServer).First(&host).Error
+			if err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					log.Infof("delete vtap: %s %s, because no related host", vtap.Name, vtap.Lcuuid)
+					err = mysql.Db.Delete(&vtap).Error
+					if err != nil {
+						log.Error(err)
+						return
+					}
+				} else {
+					log.Error(err)
+					return
+				}
 			} else {
 				vtapName := reg.ReplaceAllString(fmt.Sprintf("%s-H%d", host.Name, host.ID), "-")
 				// check and update name
@@ -147,7 +185,11 @@ func (v *VTapCheck) launchServerCheck() {
 						"update vtap (%s) name from %s to %s",
 						vtap.Lcuuid, vtap.Name, vtapName,
 					)
-					mysql.Db.Model(&vtap).Update("name", vtapName)
+					err = mysql.Db.Model(&vtap).Update("name", vtapName).Error
+					if err != nil {
+						log.Error(err)
+						return
+					}
 				}
 				// check and update launch_server_id
 				if vtap.LaunchServerID != host.ID {
@@ -155,7 +197,11 @@ func (v *VTapCheck) launchServerCheck() {
 						"update vtap (%s) launch_server_id from %d to %d",
 						vtap.Lcuuid, vtap.LaunchServerID, host.ID,
 					)
-					mysql.Db.Model(&vtap).Update("launch_server_id", host.ID)
+					err = mysql.Db.Model(&vtap).Update("launch_server_id", host.ID).Error
+					if err != nil {
+						log.Error(err)
+						return
+					}
 				}
 				// check and update region
 				if vtap.Region != host.Region {
@@ -163,14 +209,28 @@ func (v *VTapCheck) launchServerCheck() {
 						"update vtap (%s) region from %s to %s",
 						vtap.Lcuuid, vtap.Region, host.Region,
 					)
-					mysql.Db.Model(&vtap).Update("region", host.Region)
+					err = mysql.Db.Model(&vtap).Update("region", host.Region).Error
+					if err != nil {
+						log.Error(err)
+						return
+					}
 				}
 			}
 		case common.VTAP_TYPE_POD_HOST, common.VTAP_TYPE_POD_VM:
 			var podNode mysql.PodNode
-			if ret := mysql.Db.Where("lcuuid = ?", vtap.Lcuuid).First(&podNode); ret.Error != nil {
-				log.Infof("delete vtap: %s %s", vtap.Name, vtap.Lcuuid)
-				mysql.Db.Delete(&vtap)
+			err = mysql.Db.Where("lcuuid = ?", vtap.Lcuuid).First(&podNode).Error
+			if err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					log.Infof("delete vtap: %s %s, because no related pod node", vtap.Name, vtap.Lcuuid)
+					err = mysql.Db.Delete(&vtap).Error
+					if err != nil {
+						log.Error(err)
+						return
+					}
+				} else {
+					log.Error(err)
+					return
+				}
 			} else {
 				var vtapName string
 				if vtap.Type == common.VTAP_TYPE_POD_HOST {
@@ -184,7 +244,11 @@ func (v *VTapCheck) launchServerCheck() {
 						"update vtap (%s) name from %s to %s",
 						vtap.Lcuuid, vtap.Name, vtapName,
 					)
-					mysql.Db.Model(&vtap).Update("name", vtapName)
+					err = mysql.Db.Model(&vtap).Update("name", vtapName).Error
+					if err != nil {
+						log.Error(err)
+						return
+					}
 				}
 				// check and update launch_server_id
 				if vtap.LaunchServerID != podNode.ID {
@@ -192,7 +256,11 @@ func (v *VTapCheck) launchServerCheck() {
 						"update vtap (%s) launch_server_id from %d to %d",
 						vtap.Lcuuid, vtap.LaunchServerID, podNode.ID,
 					)
-					mysql.Db.Model(&vtap).Update("launch_server_id", podNode.ID)
+					err = mysql.Db.Model(&vtap).Update("launch_server_id", podNode.ID).Error
+					if err != nil {
+						log.Error(err)
+						return
+					}
 				}
 				// check and update region
 				if vtap.Region != podNode.Region {
@@ -200,14 +268,28 @@ func (v *VTapCheck) launchServerCheck() {
 						"update vtap (%s) region from %s to %s",
 						vtap.Lcuuid, vtap.Region, podNode.Region,
 					)
-					mysql.Db.Model(&vtap).Update("region", podNode.Region)
+					err = mysql.Db.Model(&vtap).Update("region", podNode.Region).Error
+					if err != nil {
+						log.Error(err)
+						return
+					}
 				}
 			}
 		case common.VTAP_TYPE_K8S_SIDECAR:
 			var pod mysql.Pod
-			if ret := mysql.Db.Where("lcuuid = ?", vtap.Lcuuid).First(&pod); ret.Error != nil {
-				log.Infof("delete vtap: %s %s", vtap.Name, vtap.Lcuuid)
-				mysql.Db.Delete(&vtap)
+			err := mysql.Db.Where("lcuuid = ?", vtap.Lcuuid).First(&pod).Error
+			if err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					log.Infof("delete vtap: %s %s, because no related pod", vtap.Name, vtap.Lcuuid)
+					err = mysql.Db.Delete(&vtap).Error
+					if err != nil {
+						log.Error(err)
+						return
+					}
+				} else {
+					log.Error(err)
+					return
+				}
 			} else {
 				vtapName := reg.ReplaceAllString(fmt.Sprintf("%s-P%d", pod.Name, pod.ID), "-")
 				// check and update name
@@ -216,7 +298,11 @@ func (v *VTapCheck) launchServerCheck() {
 						"update vtap (%s) name from %s to %s",
 						vtap.Lcuuid, vtap.Name, vtapName,
 					)
-					mysql.Db.Model(&vtap).Update("name", vtapName)
+					err = mysql.Db.Model(&vtap).Update("name", vtapName).Error
+					if err != nil {
+						log.Error(err)
+						return
+					}
 				}
 				// check and update launch_server_id
 				if vtap.LaunchServerID != pod.ID {
@@ -224,7 +310,11 @@ func (v *VTapCheck) launchServerCheck() {
 						"update vtap (%s) launch_server_id from %d to %d",
 						vtap.Lcuuid, vtap.LaunchServerID, pod.ID,
 					)
-					mysql.Db.Model(&vtap).Update("launch_server_id", pod.ID)
+					err = mysql.Db.Model(&vtap).Update("launch_server_id", pod.ID).Error
+					if err != nil {
+						log.Error(err)
+						return
+					}
 				}
 				// check and update region
 				if vtap.Region != pod.Region {
@@ -232,12 +322,17 @@ func (v *VTapCheck) launchServerCheck() {
 						"update vtap (%s) region from %s to %s",
 						vtap.Lcuuid, vtap.Region, pod.Region,
 					)
-					mysql.Db.Model(&vtap).Update("region", pod.Region)
+					err = mysql.Db.Model(&vtap).Update("region", pod.Region).Error
+					if err != nil {
+						log.Error(err)
+						return
+					}
 				}
 			}
 		}
 	}
 	log.Debug("vtap launch_server check end")
+	return
 }
 
 func (v *VTapCheck) typeCheck() {
@@ -247,13 +342,21 @@ func (v *VTapCheck) typeCheck() {
 
 	log.Debug("vtap type check start")
 
-	mysql.Db.Find(&podNodes)
+	err := mysql.Db.Find(&podNodes).Error
+	if err != nil {
+		log.Error(err)
+		return
+	}
 	idToPodNode := make(map[int]*mysql.PodNode)
 	for i, podNode := range podNodes {
 		idToPodNode[podNode.ID] = &podNodes[i]
 	}
 
-	mysql.Db.Find(&conns)
+	err = mysql.Db.Find(&conns).Error
+	if err != nil {
+		log.Error(err)
+		return
+	}
 	vmIDToPodNodeID := make(map[int]int)
 	podNodeIDToVMID := make(map[int]int)
 	for _, conn := range conns {
@@ -264,20 +367,27 @@ func (v *VTapCheck) typeCheck() {
 	var vms []mysql.VM
 	if err := mysql.Db.Where("htype in ?", []int{common.VM_HTYPE_BM_C, common.VM_HTYPE_BM_N, common.VM_HTYPE_BM_S}).Find(&vms).Error; err != nil {
 		log.Error(err)
+		return
 	}
 	vmIDToVMType := make(map[int]int)
 	for _, vm := range vms {
 		vmIDToVMType[vm.ID] = vm.HType
 	}
 
-	mysql.Db.Where(
+	err = mysql.Db.Where(
 		"type IN (?)",
 		[]int{common.VTAP_TYPE_WORKLOAD_V, common.VTAP_TYPE_WORKLOAD_P, common.VTAP_TYPE_POD_HOST},
-	).Find(&vtaps)
+	).Find(&vtaps).Error
+	if err != nil {
+		log.Error(err)
+		return
+	}
 	for _, vtap := range vtaps {
 		if vtap.Type == common.VTAP_TYPE_WORKLOAD_V || vtap.Type == common.VTAP_TYPE_WORKLOAD_P {
 			var vm mysql.VM
-			if ret := mysql.Db.Where("lcuuid = ?", vtap.Lcuuid).First(&vm); ret.Error != nil {
+			err := mysql.Db.Where("lcuuid = ?", vtap.Lcuuid).First(&vm).Error
+			if err != nil {
+				log.Debugf(err.Error())
 				continue
 			}
 			podNodeID, ok := vmIDToPodNodeID[vm.ID]
@@ -301,7 +411,9 @@ func (v *VTapCheck) typeCheck() {
 			}
 		} else {
 			var podNode mysql.PodNode
-			if ret := mysql.Db.Where("lcuuid = ?", vtap.Lcuuid).First(&podNode); ret.Error != nil {
+			err := mysql.Db.Where("lcuuid = ?", vtap.Lcuuid).First(&podNode).Error
+			if err != nil {
+				log.Debugf(err.Error())
 				continue
 			}
 			vmID, ok := podNodeIDToVMID[podNode.ID]
@@ -317,18 +429,26 @@ func (v *VTapCheck) typeCheck() {
 			"delete vtap (%s) type (%d), because has vm_pod_node_connection",
 			vtap.Name, vtap.Type,
 		)
-		mysql.Db.Delete(&vtap)
+		err = mysql.Db.Delete(&vtap).Error
+		if err != nil {
+			log.Error(err)
+		}
 	}
 
 	log.Debug("vtap type check end")
+	return
 }
 
 func (v *VTapCheck) deleteLostVTap() {
 	var vtaps []*mysql.VTap
-	mysql.Db.Where("state = ? and type not in (?)",
+	err := mysql.Db.Where("state = ? and type not in (?)",
 		common.VTAP_STATE_NOT_CONNECTED,
 		[]int{common.VTAP_TYPE_DEDICATED, common.VTAP_TYPE_TUNNEL_DECAPSULATION},
-	).Find(&vtaps)
+	).Find(&vtaps).Error
+	if err != nil {
+		log.Error(err)
+		return
+	}
 
 	if len(vtaps) == 0 {
 		return
@@ -339,5 +459,9 @@ func (v *VTapCheck) deleteLostVTap() {
 		ids = append(ids, vtap.ID)
 		log.Infof("delete lost vtap(name: %s, ctrl_ip: %s, ctrl_mac: %s)", vtap.Name, vtap.CtrlIP, vtap.CtrlMac)
 	}
-	mysql.Db.Delete(&vtaps, ids)
+	err = mysql.Db.Delete(&vtaps, ids).Error
+	if err != nil {
+		log.Error(err)
+	}
+	return
 }
