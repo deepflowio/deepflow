@@ -217,6 +217,7 @@ func (c *AnalyzerCheck) vtapAnalyzerCheck() {
 			vtap.AnalyzerIP = ""
 			if err := mysql.Db.Model(&mysql.VTap{}).Where("lcuuid = ?", vtap.Lcuuid).Update("analyzer_ip", "").Error; err != nil {
 				log.Errorf("update vtap(lcuuid: %s, name: %s) analyzer ip to empty error: %v", vtap.Lcuuid, vtap.Name, err)
+				continue
 			}
 		}
 
@@ -225,7 +226,11 @@ func (c *AnalyzerCheck) vtapAnalyzerCheck() {
 		} else if vtap.Exceptions&common.VTAP_EXCEPTION_ALLOC_ANALYZER_FAILED != 0 {
 			// 检查是否存在已分配数据节点，但异常未清除的采集器
 			exceptions := vtap.Exceptions ^ common.VTAP_EXCEPTION_ALLOC_ANALYZER_FAILED
-			mysql.Db.Model(&vtap).Update("exceptions", exceptions)
+			err = mysql.Db.Model(&vtap).Update("exceptions", exceptions).Error
+			if err != nil {
+				log.Error(err)
+				continue
+			}
 		}
 	}
 	// 如果存在没有数据节点的采集器，触发数据节点重新分配
@@ -287,7 +292,10 @@ func (c *AnalyzerCheck) vtapAnalyzerAlloc(excludeIP string) {
 	}
 
 	// 获取可用区中的数据节点IP
-	mysql.Db.Where("region IN (?)", regionLcuuids.ToSlice()).Find(&azAnalyzerConns)
+	if err := mysql.Db.Where("region IN (?)", regionLcuuids.ToSlice()).Find(&azAnalyzerConns).Error; err != nil {
+		log.Error(err)
+		return
+	}
 	azToAnalyzerIPs := make(map[string][]string)
 	for _, conn := range azAnalyzerConns {
 		if conn.AZ == "ALL" {
@@ -343,10 +351,14 @@ func (c *AnalyzerCheck) vtapAnalyzerAlloc(excludeIP string) {
 			log.Infof("alloc analyzer (%s) for vtap (%s)", analyzerAvailableVTapNum[0].Key, vtap.Name)
 			if err := mysql.Db.Model(&vtap).Update("analyzer_ip", analyzerAvailableVTapNum[0].Key).Error; err != nil {
 				log.Error(err)
+				continue
 			}
 			if vtap.Exceptions&common.VTAP_EXCEPTION_ALLOC_ANALYZER_FAILED != 0 {
 				exceptions := vtap.Exceptions ^ common.VTAP_EXCEPTION_ALLOC_ANALYZER_FAILED
-				mysql.Db.Model(&vtap).Update("exceptions", exceptions)
+				err := mysql.Db.Model(&vtap).Update("exceptions", exceptions).Error
+				if err != nil {
+					log.Error(err)
+				}
 			}
 		}
 	}
@@ -373,6 +385,7 @@ func (c *AnalyzerCheck) azConnectionCheck() {
 	analyzerIPToConn := make(map[string]mysql.AZAnalyzerConnection)
 	if err := mysql.Db.Find(&azAnalyzerConns).Error; err != nil {
 		log.Error(err)
+		return
 	}
 	for _, conn := range azAnalyzerConns {
 		analyzerIPToConn[conn.AnalyzerIP] = conn
@@ -383,6 +396,7 @@ func (c *AnalyzerCheck) azConnectionCheck() {
 			if err := mysql.Db.Delete(&conn).Error; err != nil {
 				log.Infof("delete analyzer (ip: %s) az (name: %s, lcuuid: %s, region: %s) connection",
 					conn.AnalyzerIP, name, conn.AZ, conn.Region)
+				continue
 			}
 			log.Infof("delete analyzer (%s) az (%s) connection", conn.AnalyzerIP, name)
 		}
@@ -390,11 +404,13 @@ func (c *AnalyzerCheck) azConnectionCheck() {
 
 	if err := mysql.Db.Find(&regions).Error; err != nil {
 		log.Error(err)
+		return
 	}
 	if len(regions) == 1 {
 		var deleteAnalyzers []mysql.Analyzer
 		if err := mysql.Db.Find(&analyzers).Error; err != nil {
 			log.Error(err)
+			return
 		}
 		for _, analyzer := range analyzers {
 			if _, ok := analyzerIPToConn[analyzer.IP]; ok == false {
@@ -404,6 +420,7 @@ func (c *AnalyzerCheck) azConnectionCheck() {
 		for _, deleteAnalyzer := range deleteAnalyzers {
 			if err := mysql.Db.Delete(&deleteAnalyzer).Error; err != nil {
 				log.Infof("delete analyzer (ip: %s, name: %s) error: %s", deleteAnalyzer.IP, deleteAnalyzer.Name, err)
+				continue
 			}
 			log.Infof("delete analyzer (%s) because no az_analyzer_conn", deleteAnalyzer.IP)
 		}
