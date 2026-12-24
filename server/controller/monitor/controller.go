@@ -219,6 +219,7 @@ func (c *ControllerCheck) vtapControllerCheck() {
 	ipMap, err := getIPMap(common.HOST_TYPE_CONTROLLER)
 	if err != nil {
 		log.Error(err)
+		return
 	}
 
 	if err := mysql.Db.Where("type != ?", common.VTAP_TYPE_TUNNEL_DECAPSULATION).Find(&vtaps).Error; err != nil {
@@ -302,7 +303,10 @@ func (c *ControllerCheck) vtapControllerAlloc(excludeIP string) {
 	}
 
 	// 获取可用区中的控制器IP
-	mysql.Db.Where("region IN (?)", regionLcuuids.ToSlice()).Find(&azControllerConns)
+	if err := mysql.Db.Where("region IN (?)", regionLcuuids.ToSlice()).Find(&azControllerConns).Error; err != nil {
+		log.Error(err)
+		return
+	}
 	azToControllerIPs := make(map[string][]string)
 	for _, conn := range azControllerConns {
 		if conn.AZ == "ALL" {
@@ -387,6 +391,7 @@ func (c *ControllerCheck) azConnectionCheck() {
 
 	if err := mysql.Db.Find(&azControllerConns).Error; err != nil {
 		log.Error(err)
+		return
 	}
 	for _, conn := range azControllerConns {
 		if conn.AZ == "ALL" {

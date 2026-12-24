@@ -233,14 +233,25 @@ func (s *SyncStorage) refreshDatabase(ageTime time.Duration) {
 	for {
 		// clean genesis storage invalid data
 		vTaps := []mysql.VTap{}
+		err := mysql.Db.Find(&vTaps).Error
+		if err != nil {
+			log.Error(err)
+			time.Sleep(time.Minute)
+			continue
+		}
 		vTapIDs := map[int]bool{}
-		storages := []model.GenesisStorage{}
-		invalidStorages := []model.GenesisStorage{}
-		mysql.Db.Find(&vTaps)
-		mysql.Db.Where("node_ip = ?", os.Getenv(common.NODE_IP_KEY)).Find(&storages)
 		for _, v := range vTaps {
 			vTapIDs[v.ID] = false
 		}
+
+		storages := []model.GenesisStorage{}
+		err = mysql.Db.Where("node_ip = ?", os.Getenv(common.NODE_IP_KEY)).Find(&storages).Error
+		if err != nil {
+			log.Error(err)
+			time.Sleep(time.Minute)
+			continue
+		}
+		invalidStorages := []model.GenesisStorage{}
 		for _, s := range storages {
 			if _, ok := vTapIDs[int(s.VtapID)]; !ok {
 				invalidStorages = append(invalidStorages, s)
