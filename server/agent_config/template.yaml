@@ -1391,19 +1391,25 @@ inputs:
     # ee_feature: false
     # description:
     #   ch: |-
-    #     用于指定为特定进程开启的高级功能列表。
+    #     用于为特定进程开启或禁用高级功能，也可通过 rewrite_name 改写上报的进程名称（支持按命令行、进程名或进程标签重命名）。
     #
-    #     匹配器将自上而下地遍历匹配规则，所以较前的规则将会被优先匹配。
+    #     匹配器将自上而下地遍历匹配规则，所以较前的规则将会被优先匹配；同一功能下按 PID 合并匹配结果，后命中且名称不同于原始进程名的结果可覆盖前面的改名。
     #     当 match_type 为 parent_process_name 时，匹配器将会递归地查找父进程名且忽略 rewrite_name 选项。
     #     rewrite_name 可定义为正则表达式捕获组索引，或 windows 风格的环境变量。
     #     例如：`$1-py-script-%HOSTNAME%` 中的 $1 将会替换正则表达式捕获到的第一组内容，并替换 HOSTNAME 环境变量。
+    #     当 match_type 为 tag 时，Agent 将每条标签按 `key:value` 拼接后做正则匹配，首次命中后可用捕获组重命名，
+    #     例如 `^container_name:(.+)$` 配合 `rewrite_name: '$1'` 可将进程名改为容器名，原始 `process_name` 保持不变。
     #
     #     配置键：
-    #     - match_regex: 用于匹配进程的表达式，缺省值为 `""`。
+    #     - match_regex: 用于匹配进程的表达式，缺省值为 `""`。当 match_type 为 tag 时，对每条 `key:value` 拼接串做正则匹配，
+    #       首次命中即停止，捕获组可供 rewrite_name 引用。
     #     - match_type: 被用于正则表达式匹配的对象，缺省值为 `process_name`，可选项为：
     #       [process_name, cmdline, cmdline_with_args, parent_process_name, tag]
+    #       tag 表示匹配 `inputs.proc.tag_extraction.script_command` 读取的进程标签。
     #     - ignore: 是否要忽略匹配到的进程，缺省值为 `false`
-    #     - rewrite_name: 使用正则替换匹配到的进程名或命令行，缺省值为 `""` 表示不做替换。
+    #     - rewrite_name: 使用正则替换匹配到的进程名或命令行，缺省值为 `""` 表示只筛选不替换。
+    #       支持捕获组（`$1`、`$2`、`${NAME}`）和 windows 风格环境变量（`%VAR%`）；match_type 为 tag 时同样支持捕获组替换，
+    #       替换结果为空时保留匹配前的名称。
     #     - enabled_features: 为匹配到的进程开启的特性列表，可选项如下
     #       - proc.gprocess_info（注意确认 `inputs.proc.enabled` 已配置为 **true**）
     #       - proc.golang_symbol_table（注意确认 `inputs.proc.symbol_table.golang_specific.enabled` 已配置为 **true**）
@@ -1440,23 +1446,42 @@ inputs:
     #         - match_regex: .+ # 可使用冒号连接需要匹配的 tag key 与 value
     #                           # i.e.: `app:.+` 表示匹配所有具有 `app` tag 的进程
     #           match_type: tag
+    #         # 通过进程标签重命名：将标签值作为进程显示名，`process_name` 保持原始进程名
+    #         - match_regex: '^container_name:(.+)$' # `container_name:kubewps` 中 $1 为 kubewps
+    #           match_type: tag
+    #           rewrite_name: '$1'
+    #           only_in_container: true
+    #           enabled_features: [proc.gprocess_info]
     #     ```
     #   en: |-
-    #     List of advanced features enabled for specific processes.
+    #     Configure advanced features enabled or disabled for specific processes, and rewrite the
+    #     reported process name via rewrite_name (by command line, process name, or process tags).
     #
-    #     Will traverse over the entire array, so the previous ones will be matched first.
+    #     Will traverse over the entire array, so the previous ones will be matched first. Results
+    #     are merged by PID within the same feature, so a later rewrite result differing from
+    #     the original process name can override an earlier one.
     #     when match_type is parent_process_name, will recursive to match parent proc name,
     #     and rewrite_name field will ignore. rewrite_name can replace by regexp capture group
     #     and windows style environment variable, for example: `$1-py-script-%HOSTNAME%` will
     #     replace regexp capture group 1 and HOSTNAME env var.
+    #     When match_type is tag, each tag is concatenated as `key:value` and matched until the
+    #     first tag matches; capture groups can then be used to rename the process, e.g.
+    #     `^container_name:(.+)$` with `rewrite_name: '$1'` renames the process to its container
+    #     name while keeping the original `process_name`.
     #
     #     Configuration Item:
-    #     - match_regex: The regexp use for match the process, default value is `""`
+    #     - match_regex: The regexp use for match the process, default value is `""`. When
+    #       match_type is tag, it matches each concatenated `key:value` tag string until the
+    #       first tag matches; capture groups can be referenced by rewrite_name.
     #     - match_type: regexp match field, default value is `process_name`, options are
-    #       [process_name, cmdline, cmdline_with_args, parent_process_name, tag]
+    #       [process_name, cmdline, cmdline_with_args, parent_process_name, tag].
+    #       tag matches process tags read by `inputs.proc.tag_extraction.script_command`.
     #     - ignore: Whether to ignore matched processes, default value is `false`
     #     - rewrite_name: The name will replace the process name or cmd use regexp replace.
-    #       Default value `""` means no replacement.
+    #       Default value `""` means no replacement (filter only). Supports regex capture groups
+    #       (`$1`, `$2`, `${NAME}`) and Windows-style environment variables (`%VAR%`); for
+    #       match_type tag, capture groups apply to the matched `key:value` string and an empty
+    #       replacement result keeps the previous process name.
     #     - enabled_features: List of features enabled for matched processes. Available options:
     #       - proc.gprocess_info (Ensure `inputs.proc.enabled` is configured to **true**)
     #       - proc.golang_symbol_table (Ensure `inputs.proc.symbol_table.golang_specific.enabled` is configured to **true**)
@@ -1493,6 +1518,12 @@ inputs:
     #         - match_regex: .+ # match after concatenating a tag key and value pair using colon,
     #                           # i.e., an regex `app:.+` can match all processes has a `app` tag
     #           match_type: tag
+    #         # Rename a process using its tag value; `process_name` keeps the original name
+    #         - match_regex: '^container_name:(.+)$' # $1 is kubewps in `container_name:kubewps`
+    #           match_type: tag
+    #           rewrite_name: '$1'
+    #           only_in_container: true
+    #           enabled_features: [proc.gprocess_info]
     #     ```
     # upgrade_from: static_config.os-proc-regex
     # ---
@@ -1507,9 +1538,12 @@ inputs:
     # ee_feature: false
     # description:
     #   en: |-
-    #     The regex of matcher.
+    #     The regex of matcher. When `match_type` is `tag`, each tag of the process is concatenated
+    #     as `key:value` and matched against this regex until the first tag matches; capture groups
+    #     can be referenced by `rewrite_name` (e.g. `^container_name:(.+)$` with `$1`).
     #   ch: |-
-    #     匹配正则表达式。
+    #     匹配正则表达式。当 `match_type` 为 `tag` 时，会对进程标签按 `key:value` 拼接后的字符串逐条匹配（首次命中即停止），
+    #     捕获组可供 `rewrite_name` 引用，例如 `^container_name:(.+)$`。
     # upgrade_from: static_config.os-proc-regex.match-regex
     # ---
     # match_regex: ""
@@ -1525,9 +1559,12 @@ inputs:
     # ee_feature: false
     # description:
     #   en: |-
-    #     The type of matcher.
+    #     The type of matcher. `tag` matches process tags read by
+    #     `inputs.proc.tag_extraction.script_command` after concatenating each tag key and value as
+    #     `key:value` (first match wins), and supports renaming via `rewrite_name`.
     #   ch: |-
-    #     匹配类型。
+    #     匹配类型。`tag` 表示对 `inputs.proc.tag_extraction.script_command` 读取的进程标签，
+    #     按 `key:value` 拼接后做正则匹配（首次命中即停止），并支持通过 `rewrite_name` 重命名。
     # upgrade_from: static_config.os-proc-regex.match-type
     # ---
     # match_type: process_name
@@ -1630,9 +1667,16 @@ inputs:
     # ee_feature: false
     # description:
     #   en: |-
-    #     New name after matched.
+    #     New name after matched. Supports regex capture groups (`$1`, `$2`, `${NAME}`) and
+    #     Windows-style environment variables (`%VAR%`, expanded from the agent's own environment).
+    #     For `match_type: tag`, capture groups apply to the matched `key:value` string, e.g.
+    #     `^container_name:(.+)$` with `rewrite_name: '$1'`; an empty template or an empty
+    #     replacement result keeps the previous process name.
     #   ch: |-
-    #     匹配后的新名称。
+    #     匹配后的新名称。支持正则捕获组（`$1`、`$2`、`${NAME}`）和 windows 风格环境变量（`%VAR%`，
+    #     展开的是 Agent 自身环境变量）。当 `match_type` 为 `tag` 时，捕获组取自命中的 `key:value` 标签串，
+    #     例如 `^container_name:(.+)$` 配合 `rewrite_name: '$1'` 可将进程名改为容器名；
+    #     留空或替换结果为空时保留匹配前的名称，仅做筛选。
     # upgrade_from: static_config.os-proc-regex.rewrite-name
     # ---
     # rewrite_name: ""

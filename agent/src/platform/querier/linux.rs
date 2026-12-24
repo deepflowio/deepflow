@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-use std::hash::Hasher;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use ahash::AHasher;
@@ -342,10 +342,20 @@ impl Querier {
         trace!("get process data with {:?}", config.os_proc_scan_conf);
         self.process_data.clear();
         get_all_process_in(&config.os_proc_scan_conf, &mut self.process_data);
-        // sort and use pid and os_app_tags for digest
-        self.process_data.sort_unstable_by_key(|p| p.pid);
-        for p in self.process_data.iter_mut() {
+        Self::hash_process_data(&mut self.process_data, hasher);
+        debug!(
+            "updated process data returned {} entries",
+            self.process_data.len()
+        );
+        trace!("digest={:016x}", hasher.finish());
+    }
+
+    fn hash_process_data(process_data: &mut [ProcessData], hasher: &mut AHasher) {
+        // Include the rewritten name so name-only changes trigger resource sync.
+        process_data.sort_unstable_by_key(|p| p.pid);
+        for p in process_data.iter_mut() {
             hasher.write_u64(p.pid);
+            p.name.hash(hasher);
             p.os_app_tags.sort_unstable_by(|a, b| {
                 let order = a.key.cmp(&b.key);
                 if matches!(order, std::cmp::Ordering::Equal) {
@@ -359,11 +369,6 @@ impl Querier {
                 hasher.write(tag.value.as_bytes());
             }
         }
-        debug!(
-            "updated process data returned {} entries",
-            self.process_data.len()
-        );
-        trace!("digest={:016x}", hasher.finish());
     }
 
     fn update_kubernetes_interfaces(&mut self, netns: &[NsFile], hasher: &mut AHasher) {

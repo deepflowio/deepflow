@@ -1997,21 +1997,34 @@ inputs:
 
 **Description**:
 
-List of advanced features enabled for specific processes.
+Configure advanced features enabled or disabled for specific processes, and rewrite the
+reported process name via rewrite_name (by command line, process name, or process tags).
 
-Will traverse over the entire array, so the previous ones will be matched first.
+Will traverse over the entire array, so the previous ones will be matched first. Results
+are merged by PID within the same feature, so a later rewrite result differing from
+the original process name can override an earlier one.
 when match_type is parent_process_name, will recursive to match parent proc name,
 and rewrite_name field will ignore. rewrite_name can replace by regexp capture group
 and windows style environment variable, for example: `$1-py-script-%HOSTNAME%` will
 replace regexp capture group 1 and HOSTNAME env var.
+When match_type is tag, each tag is concatenated as `key:value` and matched until the
+first tag matches; capture groups can then be used to rename the process, e.g.
+`^container_name:(.+)$` with `rewrite_name: '$1'` renames the process to its container
+name while keeping the original `process_name`.
 
 Configuration Item:
-- match_regex: The regexp use for match the process, default value is `""`
+- match_regex: The regexp use for match the process, default value is `""`. When
+  match_type is tag, it matches each concatenated `key:value` tag string until the
+  first tag matches; capture groups can be referenced by rewrite_name.
 - match_type: regexp match field, default value is `process_name`, options are
-  [process_name, cmdline, cmdline_with_args, parent_process_name, tag]
+  [process_name, cmdline, cmdline_with_args, parent_process_name, tag].
+  tag matches process tags read by `inputs.proc.tag_extraction.script_command`.
 - ignore: Whether to ignore matched processes, default value is `false`
 - rewrite_name: The name will replace the process name or cmd use regexp replace.
-  Default value `""` means no replacement.
+  Default value `""` means no replacement (filter only). Supports regex capture groups
+  (`$1`, `$2`, `${NAME}`) and Windows-style environment variables (`%VAR%`); for
+  match_type tag, capture groups apply to the matched `key:value` string and an empty
+  replacement result keeps the previous process name.
 - enabled_features: List of features enabled for matched processes. Available options:
   - proc.gprocess_info (Ensure `inputs.proc.enabled` is configured to **true**)
   - proc.golang_symbol_table (Ensure `inputs.proc.symbol_table.golang_specific.enabled` is configured to **true**)
@@ -2048,6 +2061,12 @@ inputs:
     - match_regex: .+ # match after concatenating a tag key and value pair using colon,
                       # i.e., an regex `app:.+` can match all processes has a `app` tag
       match_type: tag
+    # Rename a process using its tag value; `process_name` keeps the original name
+    - match_regex: '^container_name:(.+)$' # $1 is kubewps in `container_name:kubewps`
+      match_type: tag
+      rewrite_name: '$1'
+      only_in_container: true
+      enabled_features: [proc.gprocess_info]
 ```
 
 #### Match Regex {#inputs.proc.process_matcher.match_regex}
@@ -2077,7 +2096,9 @@ inputs:
 
 **Description**:
 
-The regex of matcher.
+The regex of matcher. When `match_type` is `tag`, each tag of the process is concatenated
+as `key:value` and matched against this regex until the first tag matches; capture groups
+can be referenced by `rewrite_name` (e.g. `^container_name:(.+)$` with `$1`).
 
 #### Match Type {#inputs.proc.process_matcher.match_type}
 
@@ -2115,7 +2136,9 @@ inputs:
 
 **Description**:
 
-The type of matcher.
+The type of matcher. `tag` matches process tags read by
+`inputs.proc.tag_extraction.script_command` after concatenating each tag key and value as
+`key:value` (first match wins), and supports renaming via `rewrite_name`.
 
 #### Match Languages {#inputs.proc.process_matcher.match_languages}
 
@@ -2292,7 +2315,11 @@ inputs:
 
 **Description**:
 
-New name after matched.
+New name after matched. Supports regex capture groups (`$1`, `$2`, `${NAME}`) and
+Windows-style environment variables (`%VAR%`, expanded from the agent's own environment).
+For `match_type: tag`, capture groups apply to the matched `key:value` string, e.g.
+`^container_name:(.+)$` with `rewrite_name: '$1'`; an empty template or an empty
+replacement result keeps the previous process name.
 
 #### Enabled Features {#inputs.proc.process_matcher.enabled_features}
 

@@ -30,7 +30,10 @@ use parking_lot::RwLock;
 use tokio::runtime::Runtime;
 
 use crate::{
-    config::handler::PlatformAccess, exception::ExceptionHandler, rpc::Session, trident::AgentId,
+    config::{handler::PlatformAccess, Proc},
+    exception::ExceptionHandler,
+    rpc::Session,
+    trident::AgentId,
 };
 #[cfg(target_os = "linux")]
 use crate::{
@@ -129,7 +132,7 @@ impl Synchronizer {
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn set_process_listener(&self, process_listener: &Arc<ProcessListener>) {
-        process_listener.register("proc.gprocess_info", set_proc_scan_process_datas);
+        process_listener.register(Proc::FEATURE_GPROCESS_INFO, set_proc_scan_process_datas);
     }
 
     #[cfg(target_os = "linux")]
