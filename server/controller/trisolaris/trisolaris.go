@@ -17,6 +17,8 @@
 package trisolaris
 
 import (
+	"os"
+
 	"github.com/op/go-logging"
 	"gorm.io/gorm"
 
@@ -103,7 +105,10 @@ func PutGroup() {
 }
 
 func (t *Trisolaris) Start() {
-	t.metaData.InitData() // 需要先初始化
+	if err := t.metaData.InitData(); err != nil {
+		log.Errorf("init metadata error: %s", err.Error())
+		os.Exit(1)
+	}
 	go t.metaData.TimedRefreshMetaData()
 	go t.kubernetesInfo.TimedRefreshClusterID()
 	go t.vTapInfo.TimedRefreshVTapCache()
