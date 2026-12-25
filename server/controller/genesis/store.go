@@ -249,19 +249,31 @@ func (s *SyncStorage) refreshDatabase() {
 	for range ticker.C {
 		// clean genesis storage invalid data
 		vTaps := []mysql.VTap{}
-		vTapIDs := map[int]bool{}
+		err := mysql.Db.Find(&vTaps).Error
+		if err != nil {
+			log.Error(err)
+			continue
+		}
+
 		storages := []model.GenesisStorage{}
-		invalidStorages := []model.GenesisStorage{}
-		mysql.Db.Find(&vTaps)
-		mysql.Db.Where("node_ip = ?", s.nodeIP).Find(&storages)
+		err = mysql.Db.Where("node_ip = ?", s.nodeIP).Find(&storages).Error
+		if err != nil {
+			log.Error(err)
+			continue
+		}
+
+		vTapIDs := map[int]bool{}
 		for _, v := range vTaps {
 			vTapIDs[v.ID] = false
 		}
+
+		invalidStorages := []model.GenesisStorage{}
 		for _, s := range storages {
 			if _, ok := vTapIDs[int(s.VtapID)]; !ok {
 				invalidStorages = append(invalidStorages, s)
 			}
 		}
+
 		if len(invalidStorages) > 0 {
 			err := mysql.Db.Delete(&invalidStorages).Error
 			if err != nil {
