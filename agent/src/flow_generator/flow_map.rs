@@ -20,7 +20,7 @@ use std::{
     collections::HashSet,
     mem,
     net::Ipv4Addr,
-    num::NonZeroUsize,
+    num::{NonZeroU32, NonZeroUsize},
     rc::Rc,
     str::FromStr,
     sync::{
@@ -64,7 +64,7 @@ use crate::{
         },
         l7_protocol_info::{L7ProtocolInfo, L7ProtocolInfoInterface},
         l7_protocol_log::{
-            L7PerfCache, L7PerfCacheCounter, L7ProtocolBitmap, L7ProtocolParser,
+            L7ParseResult, L7PerfCache, L7PerfCacheCounter, L7ProtocolBitmap, L7ProtocolParser,
             L7ProtocolParserInterface,
         },
         lookup_key::LookupKey,
@@ -1687,6 +1687,28 @@ impl FlowMap {
         }
     }
 
+    fn ebpf_local_gpid(
+        &mut self,
+        config: &FlowConfig,
+        flow: &mut Flow,
+        packet: &MetaPacket,
+    ) -> Option<(PacketDirection, NonZeroU32)> {
+        if packet.signal_source != SignalSource::EBPF {
+            return None;
+        }
+        let direction = packet.lookup_key.local_process_direction();
+        if flow.flow_metrics_peers[direction as usize].gpid != 0 {
+            return None;
+        }
+        let gpid = self
+            .process_gpid
+            .lookup_by_pid(u32::from(flow.flow_key.agent_id), packet.process_id);
+        let gpid = NonZeroU32::new(gpid)?;
+        // Metrics take their snapshot before the log is written.
+        flow.set_tap_side(config.agent_type, config.cloud_gateway_traffic);
+        Some((direction, gpid))
+    }
+
     fn collect_l7_stats(
         &mut self,
         node: &mut FlowNode,
@@ -1695,6 +1717,7 @@ impl FlowMap {
         l7_stat: L7PerfStats,
         consistent_timestamp_in_l7_metrics: bool,
         time_in_micros: u64,
+        local_gpid: Option<(PacketDirection, NonZeroU32)>,
     ) {
         if node.tagged_flow.flow.flow_perf_stats.is_none() {
             return;
@@ -1728,6 +1751,9 @@ impl FlowMap {
         l7_stats.time_span = time_span as u32;
         l7_stats.biz_type = l7_info.get_biz_type();
         l7_stats.mini_flow = MiniFlow::from(flow);
+        if let Some((direction, gpid)) = local_gpid {
+            l7_stats.mini_flow.peers[direction as usize].gpid = gpid.get();
+        }
 
         self.l7_stats_output
             .send(self.l7_stats_allocator.allocate_one_with(l7_stats));
@@ -1808,64 +1834,42 @@ impl FlowMap {
                         );
 
                         let flow_id = node.tagged_flow.flow.flow_id;
-                        let (mut l7_perf_stats, l7_protocol) = log.copy_and_reset_l7_perf_data();
-
-                        match info {
-                            crate::common::l7_protocol_log::L7ParseResult::Single(s) => {
-                                let timestamp = packet.lookup_key.timestamp.as_micros();
-                                let mut l7_stat = if l7_perf_stats.is_empty() {
-                                    L7PerfStats::default()
-                                } else {
-                                    l7_perf_stats.remove(0)
-                                };
-                                // TODO: Distinguish timeout counts by endpoint
-                                l7_stat.err_timeout = self
-                                    .perf_cache
-                                    .borrow_mut()
-                                    .timeout_cache
-                                    .pop_timeout_count(flow_id, false, s.is_reversed())
-                                    as u32;
-                                self.collect_l7_stats(
-                                    node,
-                                    l7_protocol,
-                                    &s,
-                                    l7_stat,
-                                    consistent_timestamp_in_l7_metrics,
-                                    timestamp,
-                                );
-                                self.write_to_app_proto_log(flow_config, node, &packet, s);
-
-                                count += 1;
-                            }
-                            crate::common::l7_protocol_log::L7ParseResult::Multi(m) => {
-                                count += m.len() as i32;
-
-                                let timestamp = packet.lookup_key.timestamp.as_micros();
-                                for i in m.into_iter() {
-                                    let mut l7_stat = if l7_perf_stats.is_empty() {
-                                        L7PerfStats::default()
-                                    } else {
-                                        l7_perf_stats.remove(0)
-                                    };
-                                    // TODO: Distinguish timeout counts by endpoint
-                                    l7_stat.err_timeout = self
-                                        .perf_cache
-                                        .borrow_mut()
-                                        .timeout_cache
-                                        .pop_timeout_count(flow_id, false, i.is_reversed())
-                                        as u32;
-                                    self.collect_l7_stats(
-                                        node,
-                                        l7_protocol,
-                                        &i,
-                                        l7_stat,
-                                        consistent_timestamp_in_l7_metrics,
-                                        timestamp,
-                                    );
-                                    self.write_to_app_proto_log(flow_config, node, &packet, i);
-                                }
-                            }
-                            _ => {}
+                        let (l7_perf_stats, l7_protocol) = log.copy_and_reset_l7_perf_data();
+                        let (single, multiple) = match info {
+                            L7ParseResult::Single(info) => (Some(info), Vec::new()),
+                            L7ParseResult::Multi(infos) if !infos.is_empty() => (None, infos),
+                            _ => continue,
+                        };
+                        let local_gpid =
+                            self.ebpf_local_gpid(flow_config, &mut node.tagged_flow.flow, packet);
+                        let timestamp = packet.lookup_key.timestamp.as_micros();
+                        let mut l7_perf_stats = l7_perf_stats.into_iter();
+                        for info in single.into_iter().chain(multiple) {
+                            let mut l7_stat = l7_perf_stats.next().unwrap_or_default();
+                            // TODO: Distinguish timeout counts by endpoint
+                            l7_stat.err_timeout = self
+                                .perf_cache
+                                .borrow_mut()
+                                .timeout_cache
+                                .pop_timeout_count(flow_id, false, info.is_reversed())
+                                as u32;
+                            self.collect_l7_stats(
+                                node,
+                                l7_protocol,
+                                &info,
+                                l7_stat,
+                                consistent_timestamp_in_l7_metrics,
+                                timestamp,
+                                local_gpid,
+                            );
+                            self.write_to_app_proto_log(
+                                flow_config,
+                                node,
+                                packet,
+                                info,
+                                local_gpid.map(|(_, gpid)| gpid),
+                            );
+                            count += 1;
                         }
                     }
                     Err(Error::L7ProtocolUnknown) => {
@@ -2321,6 +2325,7 @@ impl FlowMap {
         node: &mut FlowNode,
         meta_packet: &MetaPacket,
         l7_info: L7ProtocolInfo,
+        local_gpid: Option<NonZeroU32>,
     ) {
         let domain = l7_info.get_request_domain();
         if !domain.is_empty() {
@@ -2332,9 +2337,12 @@ impl FlowMap {
                 .flow
                 .set_tap_side(config.agent_type, config.cloud_gateway_traffic);
 
-            if let Some(app_proto) =
+            if let Some(mut app_proto) =
                 MetaAppProto::new(&node.tagged_flow, meta_packet, l7_info, head)
             {
+                if let Some(gpid) = local_gpid {
+                    app_proto.base_info.set_local_process_gpid(gpid);
+                }
                 self.l7_log_output
                     .send(AppProto::MetaAppProto(Box::new(app_proto)));
             }
@@ -2926,6 +2934,143 @@ mod tests {
         fn reset_start_time(&mut self, d: Duration) {
             self.start_time = d;
             self.start_time_in_unit = (d.as_nanos() / TIME_UNIT.as_nanos()) as u64;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ebpf_local_gpid_reaches_logs_and_metrics() {
+        use crate::ebpf::{DATA_SOURCE_SYSCALL, SK_BPF_DATA, SOCK_DIR_RCV, SOCK_DIR_SND};
+
+        const AGENT_ID: u16 = 102;
+        const PID: u32 = 2202;
+        const GPID: u32 = 9004;
+        let key = (u64::from(AGENT_ID) << 32) | u64::from(PID);
+
+        for (mapped, local_is_client) in [(false, true), (true, true), (true, false)] {
+            let table = ProcessGpidTable::default();
+            if mapped {
+                table.update_for_test(1, AHashMap::from_iter([(key, GPID)]));
+            }
+            let (mut module_config, mut flow_map, _, log_receiver) =
+                _new_flow_map_and_receiver_with_process_gpid(
+                    AgentType::TtProcess,
+                    None,
+                    false,
+                    table,
+                );
+            module_config.flow.agent_id = AGENT_ID;
+            flow_map.pseq_output = None;
+            let debugger = QueueDebugger::new();
+            let (stats_sender, stats_receiver, _) = queue::bounded_with_debug(16, "", &debugger);
+            flow_map.l7_stats_output.queue = stats_sender;
+            let config = Config {
+                flow: &module_config.flow,
+                log_parser: &module_config.log_parser,
+                collector: &module_config.collector,
+                ebpf: None,
+            };
+            let now = SystemTime::now().duration_since(time::UNIX_EPOCH).unwrap();
+            let now = Duration::from_secs(now.as_secs());
+            flow_map.reset_start_time(now);
+
+            for (i, (is_request, payload)) in [
+                (true, &b"GET / HTTP/1.1\r\nHost: test\r\n\r\n"[..]),
+                (false, &b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"[..]),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                // The C record contains only integers, bools, arrays and a raw pointer.
+                let mut event: SK_BPF_DATA = unsafe { mem::zeroed() };
+                let mut payload = payload.to_vec();
+                event.process_id = PID;
+                event.thread_id = PID + 1;
+                event.source = DATA_SOURCE_SYSCALL;
+                event.socket_id = 1;
+                event.socket_role = if local_is_client { 1 } else { 2 };
+                event.direction = if is_request == local_is_client {
+                    SOCK_DIR_SND
+                } else {
+                    SOCK_DIR_RCV
+                };
+                event.tuple.laddr[..4].copy_from_slice(&[10, 0, 0, 1]);
+                event.tuple.raddr[..4].copy_from_slice(&[10, 0, 0, 2]);
+                event.tuple.addr_len = 4;
+                event.tuple.protocol = u8::from(IpProtocol::TCP);
+                (event.tuple.lport, event.tuple.rport) = if local_is_client {
+                    (33678, 80)
+                } else {
+                    (80, 33678)
+                };
+                event.timestamp = now.as_micros() as u64 + i as u64 + 1;
+                event.cap_seq = i as u64;
+                event.syscall_len = payload.len() as u64;
+                event.cap_len = payload.len() as u32;
+                event.cap_data = payload.as_mut_ptr().cast();
+
+                let mut packet = unsafe { MetaPacket::from_ebpf(&mut event) }.unwrap();
+                flow_map.inject_meta_packet(&config, &mut packet);
+            }
+            flow_map.l7_log_output.flush();
+            flow_map.l7_stats_output.flush();
+
+            let local = usize::from(!local_is_client);
+            let mut expected_pids = [0; 2];
+            expected_pids[local] = PID;
+            let mut expected_gpids = [0; 2];
+            if mapped {
+                expected_gpids[local] = GPID;
+            }
+            let mut logs = Vec::new();
+            for _ in 0..2 {
+                let AppProto::MetaAppProto(log) =
+                    log_receiver.recv(Some(DEFAULT_DURATION)).unwrap()
+                else {
+                    panic!("expected an eBPF HTTP log");
+                };
+                assert_eq!(
+                    [log.base_info.process_id_0, log.base_info.process_id_1],
+                    expected_pids
+                );
+                assert_eq!([log.base_info.gpid_0, log.base_info.gpid_1], expected_gpids);
+                let l7_stats = stats_receiver.recv(Some(DEFAULT_DURATION)).unwrap();
+                assert_eq!(
+                    [
+                        l7_stats.mini_flow.peers[0].gpid,
+                        l7_stats.mini_flow.peers[1].gpid
+                    ],
+                    expected_gpids,
+                );
+                logs.push(log);
+            }
+            let mut response = logs.pop().unwrap();
+            let mut request = logs.pop().unwrap();
+            if local_is_client {
+                response.base_info.process_id_0 = PID + 1;
+                response.base_info.gpid_0 = GPID + 1;
+            } else {
+                response.base_info.process_id_1 = PID + 1;
+                response.base_info.gpid_1 = GPID + 1;
+            }
+            if !mapped {
+                // A legacy socket GPID must not change how the session merges the PID.
+                request.base_info.gpid_0 = GPID;
+                expected_pids[local] = PID + 1;
+                expected_gpids[local] = GPID;
+            }
+            request.session_merge(&mut response).unwrap();
+            assert_eq!(
+                [
+                    request.base_info.process_id_0,
+                    request.base_info.process_id_1
+                ],
+                expected_pids
+            );
+            assert_eq!(
+                [request.base_info.gpid_0, request.base_info.gpid_1],
+                expected_gpids
+            );
         }
     }
 

@@ -171,6 +171,10 @@ impl ProcessGpidLookup {
         let TraceInfo::V2 { agent_id, pid } = trace_info else {
             return 0;
         };
+        self.lookup_by_pid(agent_id, pid)
+    }
+
+    pub(crate) fn lookup_by_pid(&mut self, agent_id: u32, pid: u32) -> u32 {
         if agent_id == 0 || pid == 0 {
             return 0;
         }

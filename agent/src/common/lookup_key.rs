@@ -177,6 +177,14 @@ impl LookupKey {
         );
     }
 
+    pub(crate) fn local_process_direction(&self) -> PacketDirection {
+        if self.l2_end_0 {
+            self.direction
+        } else {
+            self.direction.reversed()
+        }
+    }
+
     pub fn reverse(&mut self) {
         swap(&mut self.src_mac, &mut self.dst_mac);
         swap(&mut self.src_ip, &mut self.dst_ip);
