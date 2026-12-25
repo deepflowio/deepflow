@@ -17,6 +17,7 @@
 package trisolaris
 
 import (
+	"os"
 	"time"
 
 	"github.com/op/go-logging"
@@ -123,7 +124,10 @@ func (t *Trisolaris) getStartTime() int64 {
 }
 
 func (t *Trisolaris) Start() {
-	t.metaData.InitData(t.getStartTime()) // 需要先初始化
+	if err := t.metaData.InitData(t.getStartTime()); err != nil {
+		log.Errorf("init metadata error: %s", err.Error())
+		os.Exit(1)
+	}
 	go t.metaData.TimedRefreshMetaData()
 	go t.kubernetesInfo.TimedRefreshClusterID()
 	go t.vTapInfo.TimedRefreshVTapCache()
