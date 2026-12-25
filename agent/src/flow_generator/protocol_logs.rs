@@ -62,6 +62,7 @@ use std::{
     collections::{HashMap, HashSet},
     fmt,
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    num::NonZeroU32,
     str,
 };
 
@@ -168,6 +169,8 @@ pub struct AppProtoLogsBaseInfo {
     /* GPID */
     pub gpid_0: u32,
     pub gpid_1: u32,
+    #[serde(skip)]
+    gpid_from_local_pid: [bool; 2],
 
     /* EBPF Info */
     pub ebpf_type: EbpfType,
@@ -305,28 +308,44 @@ impl From<AppProtoLogsBaseInfo> for flow_log::AppProtoLogsBaseInfo {
 }
 
 impl AppProtoLogsBaseInfo {
+    pub(in crate::flow_generator) fn set_local_process_gpid(&mut self, gpid: NonZeroU32) {
+        // An unmerged eBPF log has a PID only on the local side, after any reversal.
+        if self.process_id_0 != 0 {
+            self.gpid_0 = gpid.get();
+            self.gpid_from_local_pid[0] = true;
+        } else if self.process_id_1 != 0 {
+            self.gpid_1 = gpid.get();
+            self.gpid_from_local_pid[1] = true;
+        }
+    }
+
     // 请求调用回应来合并
     fn merge(&mut self, log: &mut AppProtoLogsBaseInfo) {
         // adjust protocol when change, now only use for http2 change to grpc.
         if self.head.proto != log.head.proto {
             self.head.proto = log.head.proto;
         }
-        // TCP Option 中的进程信息可能直到首个响应包才出现。请求日志先进入
-        // session 聚合时 GPID 仍为 0，需要用响应日志中已经解析出的值补齐。
-        // 已存在的非零值保持不变，避免后续报文覆盖已确定的进程归属。
-        if self.gpid_0 == 0 {
-            self.gpid_0 = log.gpid_0;
-        }
-        if self.gpid_1 == 0 {
-            self.gpid_1 = log.gpid_1;
-        }
-        if log.process_id_0 > 0 {
+        // Keep a PID-derived GPID paired with the PID that was looked up.
+        if log.process_id_0 > 0
+            && (!self.gpid_from_local_pid[0] || self.process_id_0 == log.process_id_0)
+        {
             self.process_id_0 = log.process_id_0;
             std::mem::swap(&mut self.process_kname_0, &mut log.process_kname_0);
         }
-        if log.process_id_1 > 0 {
+        if log.process_id_1 > 0
+            && (!self.gpid_from_local_pid[1] || self.process_id_1 == log.process_id_1)
+        {
             self.process_id_1 = log.process_id_1;
             std::mem::swap(&mut self.process_kname_1, &mut log.process_kname_1);
+        }
+        // TCP Option or eBPF process information may first appear on a response.
+        if self.gpid_0 == 0 {
+            self.gpid_0 = log.gpid_0;
+            self.gpid_from_local_pid[0] = log.gpid_from_local_pid[0];
+        }
+        if self.gpid_1 == 0 {
+            self.gpid_1 = log.gpid_1;
+            self.gpid_from_local_pid[1] = log.gpid_from_local_pid[1];
         }
         if log.syscall_coroutine_0 > 0 {
             self.syscall_coroutine_0 = log.syscall_coroutine_0;
@@ -387,6 +406,7 @@ impl AppProtoLogsBaseInfo {
         std::mem::swap(&mut self.port_src, &mut self.port_dst);
         std::mem::swap(&mut self.req_tcp_seq, &mut self.resp_tcp_seq);
         std::mem::swap(&mut self.gpid_0, &mut self.gpid_1);
+        self.gpid_from_local_pid.swap(0, 1);
         std::mem::swap(&mut self.process_id_0, &mut self.process_id_1);
         std::mem::swap(&mut self.process_kname_0, &mut self.process_kname_1);
         std::mem::swap(

@@ -112,6 +112,7 @@ impl MetaAppProto {
                 .is_vip_interface,
             gpid_0: flow.flow.flow_metrics_peers[FLOW_METRICS_PEER_SRC].gpid,
             gpid_1: flow.flow.flow_metrics_peers[FLOW_METRICS_PEER_DST].gpid,
+            gpid_from_local_pid: [false; 2],
             mac_src: MacAddr::ZERO,
             mac_dst: MacAddr::ZERO,
             ip_src: flow.flow.flow_metrics_peers[FLOW_METRICS_PEER_SRC].nat_real_ip,
@@ -142,23 +143,17 @@ impl MetaAppProto {
 
         #[cfg(any(target_os = "linux", target_os = "android"))]
         if meta_packet.signal_source == SignalSource::EBPF {
-            let is_src = meta_packet.lookup_key.l2_end_0;
             let process_name = get_string_from_chars(&meta_packet.process_kname);
-            match (is_src, meta_packet.lookup_key.direction) {
-                (true, PacketDirection::ClientToServer)
-                | (false, PacketDirection::ServerToClient) => {
-                    base_info.process_id_0 = meta_packet.process_id;
-                    base_info.process_kname_0 = process_name;
-                    base_info.syscall_coroutine_0 = meta_packet.coroutine_id;
-                    base_info.pod_id_0 = meta_packet.pod_id;
-                }
-                (false, PacketDirection::ClientToServer)
-                | (true, PacketDirection::ServerToClient) => {
-                    base_info.process_id_1 = meta_packet.process_id;
-                    base_info.process_kname_1 = process_name;
-                    base_info.syscall_coroutine_1 = meta_packet.coroutine_id;
-                    base_info.pod_id_1 = meta_packet.pod_id;
-                }
+            if meta_packet.lookup_key.local_process_direction() == PacketDirection::ClientToServer {
+                base_info.process_id_0 = meta_packet.process_id;
+                base_info.process_kname_0 = process_name;
+                base_info.syscall_coroutine_0 = meta_packet.coroutine_id;
+                base_info.pod_id_0 = meta_packet.pod_id;
+            } else {
+                base_info.process_id_1 = meta_packet.process_id;
+                base_info.process_kname_1 = process_name;
+                base_info.syscall_coroutine_1 = meta_packet.coroutine_id;
+                base_info.pod_id_1 = meta_packet.pod_id;
             }
         }
 

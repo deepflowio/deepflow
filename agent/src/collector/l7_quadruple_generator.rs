@@ -15,6 +15,7 @@
  */
 
 use std::collections::{HashMap, VecDeque};
+use std::net::IpAddr;
 use std::sync::{
     atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
     Arc, Weak,
@@ -27,7 +28,10 @@ use log::{debug, info, warn};
 use thread::JoinHandle;
 
 use super::{
-    check_active, consts::*, reset_delay_seconds, round_to_minute, types::AppMeterWithFlow,
+    check_active,
+    consts::*,
+    reset_delay_seconds, round_to_minute,
+    types::{AppMeterWithFlow, MiniFlow},
     MetricsType, QgStats,
 };
 
@@ -279,6 +283,14 @@ impl SubQuadGen {
         }
     }
 
+    fn process_endpoints(flow: &MiniFlow) -> [(IpAddr, u16, u32); 2] {
+        let key = &flow.flow_key;
+        [
+            (key.ip_src, key.port_src, flow.peers[0].gpid),
+            (key.ip_dst, key.port_dst, flow.peers[1].gpid),
+        ]
+    }
+
     pub fn inject_app_meter(
         &mut self,
         l7_stats: &L7Stats,
@@ -301,27 +313,35 @@ impl SubQuadGen {
         let time_span = (current_span - request_span) as u32;
         let stash = &mut self.stashs[slot];
         let value = stash.meters.get_mut(&l7_stats.flow_id);
-        let close_type = l7_stats.mini_flow.close_type;
+        let flow = &l7_stats.mini_flow;
+        let close_type = flow.close_type;
 
         if let Some(meters) = value {
-            let flow = l7_stats.mini_flow.clone();
+            let is_ebpf = l7_stats.signal_source == SignalSource::EBPF;
+            let endpoints = Self::process_endpoints(flow);
             let (is_active_host0, is_active_host1) =
-                check_active(time_in_second.as_secs(), possible_host, &flow);
+                check_active(time_in_second.as_secs(), possible_host, flow);
+            let mut merged = false;
             for meter in meters.iter_mut() {
+                // Flow metadata is shared by meters for the same ordered process endpoints.
+                if is_ebpf && Self::process_endpoints(&meter.flow) != endpoints {
+                    continue;
+                }
                 meter.flow = flow.clone();
                 meter.is_active_host0 = is_active_host0;
                 meter.is_active_host1 = is_active_host1;
+                if !merged
+                    && meter.endpoint == l7_stats.endpoint
+                    && meter.biz_type == l7_stats.biz_type
+                    && meter.time_span == time_span
+                    && meter.is_reversed == l7_stats.is_reversed
+                    && meter.l7_protocol == l7_stats.l7_protocol
+                {
+                    meter.app_meter.sequential_merge(app_meter);
+                    merged = true;
+                }
             }
-
-            if let Some(meter) = meters.iter_mut().find(|m| {
-                m.endpoint == l7_stats.endpoint
-                    && m.biz_type == l7_stats.biz_type
-                    && m.time_span == time_span
-                    && m.is_reversed == l7_stats.is_reversed
-                    && m.l7_protocol == l7_stats.l7_protocol
-            }) {
-                meter.app_meter.sequential_merge(app_meter);
-            } else {
+            if !merged && (!is_ebpf || !app_meter.is_empty()) {
                 let boxed_app_meter = Box::new(Self::generate_app_meter_with_flow(
                     l7_stats,
                     app_meter,
@@ -355,9 +375,8 @@ impl SubQuadGen {
             if app_meter.is_empty() {
                 return;
             }
-            let flow = l7_stats.mini_flow.clone();
             let (is_active_host0, is_active_host1) =
-                check_active(time_in_second.as_secs(), possible_host, &flow);
+                check_active(time_in_second.as_secs(), possible_host, flow);
             let boxed_app_meter = Box::new(Self::generate_app_meter_with_flow(
                 l7_stats,
                 app_meter,
@@ -786,6 +805,106 @@ impl L7QuadrupleGenerator {
                 }
                 Err(Error::BatchTooLarge(_)) => unreachable!(),
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use public::{debug::QueueDebugger, queue::bounded_with_debug};
+
+    #[test]
+    fn ebpf_local_gpid_survives_periodic_and_close_snapshots() {
+        let now = Duration::from_secs(120);
+        for (metrics_type, slot_interval) in [(MetricsType::SECOND, 1), (MetricsType::MINUTE, 60)] {
+            let debugger = QueueDebugger::new();
+            let (l7_output, _receiver, _) = bounded_with_debug(16, "", &debugger);
+            let mut generator = SubQuadGen {
+                id: 0,
+                l7_output,
+                closed_app_meters: Vec::new(),
+                counter: Arc::new(QgCounter::default()),
+                metrics_type,
+                window_start: now,
+                slot_interval,
+                number_of_slots: 1,
+                delay_seconds: 60,
+                stashs: VecDeque::from([QuadrupleStash::new()]),
+                batch_buffer: Vec::new(),
+                ntp_diff: Arc::new(AtomicI64::new(0)),
+            };
+            let mut stats = L7Stats {
+                flow_id: 1,
+                signal_source: SignalSource::EBPF,
+                l7_protocol: L7Protocol::Http1,
+                time_in_second: now,
+                ..Default::default()
+            };
+            let request = AppMeter {
+                traffic: AppTraffic {
+                    request: 1,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let empty = AppMeter::default();
+            let timeout = AppMeter {
+                anomaly: AppAnomaly {
+                    timeout: 1,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+
+            for gpid in [0, 9004, 9004, 9005] {
+                stats.mini_flow.peers[0].gpid = gpid;
+                generator.inject_app_meter(&stats, &request, 0, now, &mut None);
+            }
+
+            // A different application endpoint shares host metadata, but has its own counts.
+            stats.endpoint = Some("/other".into());
+            stats.mini_flow.peers[0].gpid = 9004;
+            stats.mini_flow.peers[0].is_active_host = true;
+            generator.inject_app_meter(&stats, &request, 0, now, &mut None);
+
+            stats.endpoint = None;
+            stats.mini_flow.peers[0].gpid = 0;
+            stats.mini_flow.peers[0].is_active_host = false;
+            stats.mini_flow.close_type = CloseType::ForcedReport;
+            generator.inject_app_meter(&stats, &empty, 0, now, &mut None);
+            assert!(generator.closed_app_meters.is_empty());
+
+            stats.mini_flow.close_type = CloseType::Timeout;
+            generator.inject_app_meter(&stats, &empty, 0, now, &mut None);
+            assert!(generator.stashs[0].meters.is_empty());
+            stats.is_reversed = true;
+            generator.inject_app_meter(&stats, &timeout, 0, now, &mut None);
+            assert!(generator.stashs[0].meters.is_empty());
+
+            let output: Vec<_> = generator
+                .closed_app_meters
+                .iter()
+                .map(|meter| {
+                    (
+                        meter.flow.peers[0].gpid,
+                        meter.app_meter.traffic.request,
+                        meter.app_meter.anomaly.timeout,
+                        meter.is_reversed,
+                        meter.is_active_host0,
+                    )
+                })
+                .collect();
+            assert_eq!(
+                output,
+                [
+                    (0, 1, 0, false, false),
+                    (9004, 2, 0, false, true),
+                    (9005, 1, 0, false, false),
+                    (9004, 1, 0, false, true),
+                    (0, 0, 1, true, false)
+                ],
+            );
         }
     }
 }
