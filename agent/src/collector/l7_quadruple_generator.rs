@@ -355,12 +355,13 @@ impl SubQuadGen {
             }
 
             if close_type != CloseType::Unknown && close_type != CloseType::ForcedReport {
-                for meter in meters.drain(..) {
+                for mut meter in meters.drain(..) {
                     // meter.app_meter is empty, there is no need to save
                     if meter.app_meter.is_empty() {
                         continue;
                     }
 
+                    meter.flow.close_type = close_type;
                     Self::push_closed_app_meter(
                         &self.counter,
                         &mut self.closed_app_meters,
@@ -886,6 +887,7 @@ mod tests {
                 .closed_app_meters
                 .iter()
                 .map(|meter| {
+                    assert_eq!(meter.flow.close_type, CloseType::Timeout);
                     (
                         meter.flow.peers[0].gpid,
                         meter.app_meter.traffic.request,
