@@ -65,10 +65,15 @@ func NewMetaData(db *gorm.DB, cfg *config.Config) *MetaData {
 	return metaData
 }
 
-func (m *MetaData) generateDbDataCache() {
+func (m *MetaData) generateDbDataCache() error {
 	dbDataCache := newDBDataCache(m.config)
-	dbDataCache.GetDataCacheFromDB(m.db)
+	err := dbDataCache.GetDataCacheFromDB(m.db)
+	if err != nil {
+		log.Errorf("get db cache error: %s", err.Error())
+		return err
+	}
 	m.updateDBDataCache(dbDataCache)
+	return nil
 }
 
 func (m *MetaData) GetDBDataCache() *DBDataCache {
@@ -159,14 +164,17 @@ func (m *MetaData) GetStartTime() int64 {
 	return m.startTime
 }
 
-func (m *MetaData) InitData(startTime int64) {
+func (m *MetaData) InitData(startTime int64) error {
 	m.startTime = startTime
-	m.generateDbDataCache()
+	if err := m.generateDbDataCache(); err != nil {
+		return err
+	}
 	m.platformDataOP.initData()
 	m.groupDataOP.SetStartTime(startTime)
 	m.groupDataOP.generateGroupData()
 	m.tapType.generateTapTypes()
 	m.policyDataOP.generatePolicyData()
+	return nil
 }
 
 func (m *MetaData) timedRefreshMetaData() {
@@ -176,7 +184,10 @@ func (m *MetaData) timedRefreshMetaData() {
 		select {
 		case <-ticker:
 			log.Info("start generate metaData from timed")
-			m.generateDbDataCache()
+			if err := m.generateDbDataCache(); err != nil {
+				log.Errorf("failed to generate db data cache: %s", err.Error())
+				continue
+			}
 			m.platformDataOP.GeneratePlatformData()
 			m.groupDataOP.generateGroupData()
 			m.policyDataOP.generatePolicyData()
@@ -185,19 +196,28 @@ func (m *MetaData) timedRefreshMetaData() {
 			log.Info("start generate platform data from rpc")
 			time.Sleep(time.Duration(m.config.PlatformDataRefreshDelayTime) * time.Second)
 			log.Info("processing generate platform data from rpc")
-			m.generateDbDataCache()
+			if err := m.generateDbDataCache(); err != nil {
+				log.Errorf("failed to generate db data cache: %s", err.Error())
+				continue
+			}
 			m.platformDataOP.GeneratePlatformData()
 			log.Info("end generate platform data from rpc")
 		case <-m.chPolicy:
 			log.Info("start generate policy from rpc")
-			m.generateDbDataCache()
+			if err := m.generateDbDataCache(); err != nil {
+				log.Errorf("failed to generate db data cache: %s", err.Error())
+				continue
+			}
 			m.groupDataOP.generateGroupData()
 			m.policyDataOP.generatePolicyData()
 			log.Info("end generate policy from rpc")
 			pushmanager.Broadcast()
 		case <-m.chGroup:
 			log.Info("start generate group from rpc")
-			m.generateDbDataCache()
+			if err := m.generateDbDataCache(); err != nil {
+				log.Errorf("failed to generate db data cache: %s", err.Error())
+				continue
+			}
 			m.groupDataOP.generateGroupData()
 			log.Info("end generate group from rpc")
 			pushmanager.Broadcast()
