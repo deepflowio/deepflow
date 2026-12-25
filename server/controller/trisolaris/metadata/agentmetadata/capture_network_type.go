@@ -38,8 +38,9 @@ func newCaptureNetworkTypeOP(db *gorm.DB) *CaptureNetworkTypeOP {
 }
 
 func (t *CaptureNetworkTypeOP) generateCaptureNetworkTypes() {
-	tapTypes := GetTapTypesFromDB(t.db)
-	if tapTypes == nil {
+	tapTypes, err := GetTapTypesFromDB(t.db)
+	if err != nil {
+		log.Error(err.Error())
 		return
 	}
 	captureNetworkTypePoto := make([]*agent.CaptureNetworkType, 0, len(tapTypes))

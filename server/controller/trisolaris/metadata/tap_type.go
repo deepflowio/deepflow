@@ -38,8 +38,9 @@ func newTapType(db *gorm.DB) *TapType {
 }
 
 func (t *TapType) generateTapTypes() {
-	tapTypes := GetTapTypesFromDB(t.db)
-	if tapTypes == nil {
+	tapTypes, err := GetTapTypesFromDB(t.db)
+	if err != nil {
+		log.Error(err.Error())
 		return
 	}
 	tapTypePoto := make([]*trident.TapType, 0, len(tapTypes))
