@@ -130,8 +130,12 @@ func (m *MetaData) TickerTrigger() {
 	m.platformDataOP.GeneratePlatformData()
 	m.groupDataOP.generateGroupData()
 	m.policyDataOP.generatePolicyData()
-	m.captureNetworkTypeOP.generateCaptureNetworkTypes()
+	m.GenerateCaptureNetworkTypes()
 	log.Info(m.Log("end generate metaData from timed"))
+}
+
+func (m *MetaData) GenerateCaptureNetworkTypes() {
+	m.captureNetworkTypeOP.generateCaptureNetworkTypes()
 }
 
 func (m *MetaData) ChPlatformDataTrigger() {
@@ -158,6 +162,6 @@ func (m *MetaData) ChGroupTrigger() {
 
 func (m *MetaData) ChCaptureNetworkTypeTrigger() {
 	log.Info(m.Log("start generate capture network type from rpc"))
-	m.captureNetworkTypeOP.generateCaptureNetworkTypes()
+	m.GenerateCaptureNetworkTypes()
 	log.Info(m.Log("end generate capture network type from rpc"))
 }

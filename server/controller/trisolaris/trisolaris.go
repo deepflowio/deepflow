@@ -19,6 +19,7 @@ package trisolaris
 import (
 	"context"
 	"math/rand"
+	"os"
 	"time"
 
 	"github.com/golang/protobuf/proto"
@@ -338,7 +339,12 @@ func (t *Trisolaris) Start() {
 	log.Infof("start ORG(id=%d database=%s) data generate", t.mDB.ORGID, t.mDB.Name)
 	t.metaData.GetPlatformDataOP().RegisteNotifyIngesterDatachanged(
 		t.nodeInfo.NotifyBasePlatformDataChanged)
-	t.metaData.InitData(t.startTime) // 需要先初始化
+	err := t.metaData.InitData(t.startTime) // 需要先初始化
+	if err != nil {
+		log.Errorf("org (%d) init data error: %s", t.mDB.ORGID, err.Error())
+		os.Exit(1)
+		return
+	}
 	go func() {
 		go t.metaData.TimedRefreshMetaData()
 		go t.kubernetesInfo.TimedRefreshClusterID()
