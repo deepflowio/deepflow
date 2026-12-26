@@ -543,6 +543,7 @@ pub struct FlowConfig {
     pub app_proto_log_enabled: bool,
     pub l4_performance_enabled: bool,
     pub l7_log_packet_size: u32,
+    pub process_gpid_sync_interval: Duration,
 
     pub l7_protocol_inference_max_fail_count: usize,
     pub l7_protocol_inference_ttl: usize,
@@ -587,6 +588,7 @@ impl From<&UserConfig> for FlowConfig {
                 .physical_mirror
                 .private_cloud_gateway_traffic,
             collector_enabled: conf.outputs.flow_metrics.enabled,
+            process_gpid_sync_interval: conf.inputs.proc.process_gpid_sync_interval,
             l7_log_tap_types: generate_tap_types_array(
                 &conf.outputs.flow_log.filters.l7_capture_network_types,
             ),

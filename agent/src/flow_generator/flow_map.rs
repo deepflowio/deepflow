@@ -1689,8 +1689,7 @@ impl FlowMap {
 
     fn ebpf_local_gpid(
         &mut self,
-        config: &FlowConfig,
-        flow: &mut Flow,
+        flow: &Flow,
         packet: &MetaPacket,
     ) -> Option<(PacketDirection, NonZeroU32)> {
         if packet.signal_source != SignalSource::EBPF {
@@ -1703,10 +1702,7 @@ impl FlowMap {
         let gpid = self
             .process_gpid
             .lookup_by_pid(u32::from(flow.flow_key.agent_id), packet.process_id);
-        let gpid = NonZeroU32::new(gpid)?;
-        // Metrics take their snapshot before the log is written.
-        flow.set_tap_side(config.agent_type, config.cloud_gateway_traffic);
-        Some((direction, gpid))
+        NonZeroU32::new(gpid).map(|gpid| (direction, gpid))
     }
 
     fn collect_l7_stats(
@@ -1753,6 +1749,7 @@ impl FlowMap {
         l7_stats.mini_flow = MiniFlow::from(flow);
         if let Some((direction, gpid)) = local_gpid {
             l7_stats.mini_flow.peers[direction as usize].gpid = gpid.get();
+            l7_stats.mini_flow.gpid_from_local_pid = true;
         }
 
         self.l7_stats_output
@@ -1840,8 +1837,11 @@ impl FlowMap {
                             L7ParseResult::Multi(infos) if !infos.is_empty() => (None, infos),
                             _ => continue,
                         };
-                        let local_gpid =
-                            self.ebpf_local_gpid(flow_config, &mut node.tagged_flow.flow, packet);
+                        let local_gpid = if flow_config.process_gpid_sync_interval.is_zero() {
+                            None
+                        } else {
+                            self.ebpf_local_gpid(&node.tagged_flow.flow, packet)
+                        };
                         let timestamp = packet.lookup_key.timestamp.as_micros();
                         let mut l7_perf_stats = l7_perf_stats.into_iter();
                         for info in single.into_iter().chain(multiple) {
@@ -2947,7 +2947,13 @@ mod tests {
         const GPID: u32 = 9004;
         let key = (u64::from(AGENT_ID) << 32) | u64::from(PID);
 
-        for (mapped, local_is_client) in [(false, true), (true, true), (true, false)] {
+        let cases = [
+            (false, true, true),
+            (true, false, true),
+            (true, true, true),
+            (true, true, false),
+        ];
+        for (mapped, sync_enabled, local_is_client) in cases {
             let table = ProcessGpidTable::default();
             if mapped {
                 table.update_for_test(1, AHashMap::from_iter([(key, GPID)]));
@@ -2960,6 +2966,9 @@ mod tests {
                     table,
                 );
             module_config.flow.agent_id = AGENT_ID;
+            if sync_enabled {
+                module_config.flow.process_gpid_sync_interval = Duration::from_secs(10);
+            }
             flow_map.pseq_output = None;
             let debugger = QueueDebugger::new();
             let (stats_sender, stats_receiver, _) = queue::bounded_with_debug(16, "", &debugger);
@@ -3019,7 +3028,8 @@ mod tests {
             let mut expected_pids = [0; 2];
             expected_pids[local] = PID;
             let mut expected_gpids = [0; 2];
-            if mapped {
+            let local_lookup_hit = mapped && sync_enabled;
+            if local_lookup_hit {
                 expected_gpids[local] = GPID;
             }
             let mut logs = Vec::new();
@@ -3035,6 +3045,7 @@ mod tests {
                 );
                 assert_eq!([log.base_info.gpid_0, log.base_info.gpid_1], expected_gpids);
                 let l7_stats = stats_receiver.recv(Some(DEFAULT_DURATION)).unwrap();
+                assert_eq!(l7_stats.mini_flow.gpid_from_local_pid, local_lookup_hit);
                 assert_eq!(
                     [
                         l7_stats.mini_flow.peers[0].gpid,
@@ -3053,7 +3064,7 @@ mod tests {
                 response.base_info.process_id_1 = PID + 1;
                 response.base_info.gpid_1 = GPID + 1;
             }
-            if !mapped {
+            if !local_lookup_hit {
                 // A legacy socket GPID must not change how the session merges the PID.
                 request.base_info.gpid_0 = GPID;
                 expected_pids[local] = PID + 1;

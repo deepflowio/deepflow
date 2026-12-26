@@ -317,17 +317,22 @@ impl SubQuadGen {
         let close_type = flow.close_type;
 
         if let Some(meters) = value {
-            let is_ebpf = l7_stats.signal_source == SignalSource::EBPF;
             let endpoints = Self::process_endpoints(flow);
             let (is_active_host0, is_active_host1) =
                 check_active(time_in_second.as_secs(), possible_host, flow);
             let mut merged = false;
+            let mut has_local_gpid = flow.gpid_from_local_pid;
             for meter in meters.iter_mut() {
-                // Flow metadata is shared by meters for the same ordered process endpoints.
-                if is_ebpf && Self::process_endpoints(&meter.flow) != endpoints {
+                // Protect PID-derived groups, while allowing Socket GPIDs to update as before.
+                let protect_gpid = flow.gpid_from_local_pid || meter.flow.gpid_from_local_pid;
+                has_local_gpid |= protect_gpid;
+                if protect_gpid && Self::process_endpoints(&meter.flow) != endpoints {
                     continue;
                 }
-                meter.flow = flow.clone();
+                meter.flow = MiniFlow {
+                    gpid_from_local_pid: meter.flow.gpid_from_local_pid,
+                    ..flow.clone()
+                };
                 meter.is_active_host0 = is_active_host0;
                 meter.is_active_host1 = is_active_host1;
                 if !merged
@@ -338,10 +343,11 @@ impl SubQuadGen {
                     && meter.l7_protocol == l7_stats.l7_protocol
                 {
                     meter.app_meter.sequential_merge(app_meter);
+                    meter.flow.gpid_from_local_pid = protect_gpid;
                     merged = true;
                 }
             }
-            if !merged && (!is_ebpf || !app_meter.is_empty()) {
+            if !merged && (!has_local_gpid || !app_meter.is_empty()) {
                 let boxed_app_meter = Box::new(Self::generate_app_meter_with_flow(
                     l7_stats,
                     app_meter,
@@ -816,7 +822,7 @@ mod tests {
     use public::{debug::QueueDebugger, queue::bounded_with_debug};
 
     #[test]
-    fn ebpf_local_gpid_survives_periodic_and_close_snapshots() {
+    fn ebpf_gpid_aggregation_preserves_socket_updates_and_local_attribution() {
         let now = Duration::from_secs(120);
         for (metrics_type, slot_interval) in [(MetricsType::SECOND, 1), (MetricsType::MINUTE, 60)] {
             let debugger = QueueDebugger::new();
@@ -850,6 +856,13 @@ mod tests {
                 ..Default::default()
             };
             let empty = AppMeter::default();
+            let response = AppMeter {
+                traffic: AppTraffic {
+                    response: 1,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
             let timeout = AppMeter {
                 anomaly: AppAnomaly {
                     timeout: 1,
@@ -858,8 +871,22 @@ mod tests {
                 ..Default::default()
             };
 
+            // Socket GPIDs can be unavailable on the request and become known on the response.
+            generator.inject_app_meter(&stats, &request, 0, now, &mut None);
+            stats.mini_flow.peers[0].gpid = 9004;
+            stats.mini_flow.close_type = CloseType::Timeout;
+            generator.inject_app_meter(&stats, &response, 0, now, &mut None);
+            assert_eq!(generator.closed_app_meters.len(), 1);
+            let meter = generator.closed_app_meters.pop().unwrap();
+            assert_eq!(meter.flow.peers[0].gpid, 9004);
+            assert_eq!(meter.app_meter.traffic.request, 1);
+            assert_eq!(meter.app_meter.traffic.response, 1);
+
+            stats.flow_id = 2;
+            stats.mini_flow.close_type = CloseType::Unknown;
             for gpid in [0, 9004, 9004, 9005] {
                 stats.mini_flow.peers[0].gpid = gpid;
+                stats.mini_flow.gpid_from_local_pid = gpid != 0;
                 generator.inject_app_meter(&stats, &request, 0, now, &mut None);
             }
 
@@ -871,6 +898,7 @@ mod tests {
 
             stats.endpoint = None;
             stats.mini_flow.peers[0].gpid = 0;
+            stats.mini_flow.gpid_from_local_pid = false;
             stats.mini_flow.peers[0].is_active_host = false;
             stats.mini_flow.close_type = CloseType::ForcedReport;
             generator.inject_app_meter(&stats, &empty, 0, now, &mut None);
