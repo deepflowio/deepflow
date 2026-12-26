@@ -85,7 +85,11 @@ func (m *MetaData) GetAgentMetaData() *agentmetadata.MetaData {
 
 func (m *MetaData) generateDbDataCache() {
 	dbDataCache := NewDBDataCache(m.ORGID, m.config)
-	dbDataCache.GetDataCacheFromDB(m.db)
+	err := dbDataCache.GetDataCacheFromDB(m.db)
+	if err != nil {
+		log.Errorf("get db cache error: %s", err.Error())
+		return
+	}
 	m.updateDBDataCache(dbDataCache)
 	m.agentMetaData.UpdateDBDataCache(dbDataCache)
 }

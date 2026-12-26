@@ -17,6 +17,8 @@
 package dbcache
 
 import (
+	"fmt"
+
 	"gorm.io/gorm"
 
 	"github.com/deepflowio/deepflow/server/agent_config"
@@ -318,51 +320,53 @@ func GetTapTypesFromDB(db *gorm.DB) []*models.TapType {
 	return tapTypes
 }
 
-func (d *DBDataCache) GetDataCacheFromDB(db *gorm.DB) {
+func (d *DBDataCache) GetDataCacheFromDB(db *gorm.DB) error {
 	if db == nil {
 		log.Error("no db connect")
-		return
+		return fmt.Errorf("no db connect")
 	}
+
 	networks, err := dbmgr.DBMgr[models.Network](db).Gets()
-	if err == nil {
-		d.networks = networks
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.networks = networks
+
 	vms, err := dbmgr.DBMgr[models.VM](db).Gets()
-	if err == nil {
-		d.vms = vms
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.vms = vms
 
 	vRouters, err := dbmgr.DBMgr[models.VRouter](db).Gets()
-	if err == nil {
-		d.vRouters = vRouters
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.vRouters = vRouters
 
 	vpcs, err := dbmgr.DBMgr[models.VPC](db).Gets()
-	if err == nil {
-		d.vpcs = vpcs
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.vpcs = vpcs
 
 	subnets, err := dbmgr.DBMgr[models.Subnet](db).Gets()
-	if err == nil {
-		d.subnets = subnets
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.subnets = subnets
 
 	dhcpPorts, err := dbmgr.DBMgr[models.DHCPPort](db).Gets()
-	if err == nil {
-		d.dhcpPorts = dhcpPorts
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.dhcpPorts = dhcpPorts
 
 	podFields := []string{}
 	if d.config.ExportersEnabled {
@@ -371,311 +375,308 @@ func (d *DBDataCache) GetDataCacheFromDB(db *gorm.DB) {
 		podFields = []string{"id", "name", "epc_id", "container_ids", "pod_cluster_id", "pod_node_id", "pod_namespace_id", "pod_group_id", "az", "domain", "uid"}
 	}
 	pods, err := dbmgr.DBMgr[models.Pod](db).GetFields(podFields)
-	if err == nil {
-		d.pods = pods
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.pods = pods
 
 	vInterfaces, err := dbmgr.DBMgr[models.VInterface](db).GetFields([]string{
 		"id", "devicetype", "deviceid", "iftype", "mac", "vmac", "subnetid", "name", "region", "lcuuid", "domain", "sub_domain",
 	})
-	if err == nil {
-		d.vInterfaces = vInterfaces
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.vInterfaces = vInterfaces
 
 	azs, err := dbmgr.DBMgr[models.AZ](db).Gets()
-	if err == nil {
-		d.azs = azs
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.azs = azs
 
 	hostDevices, err := dbmgr.DBMgr[models.Host](db).Gets()
-	if err == nil {
-		d.hostDevices = hostDevices
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.hostDevices = hostDevices
 
 	podNodes, err := dbmgr.DBMgr[models.PodNode](db).Gets()
-	if err == nil {
-		d.podNodes = podNodes
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
-
-	agentGroupConfigs, err := dbmgr.DBMgr[agent_config.AgentGroupConfigModel](db).Gets()
-	if err == nil {
-		d.agentGroupConfigs = agentGroupConfigs
-	} else {
-		log.Error(d.Log(err.Error()))
-	}
+	d.podNodes = podNodes
 
 	domains, err := dbmgr.DBMgr[models.Domain](db).Gets()
-	if err == nil {
-		d.domains = domains
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.domains = domains
 
 	subDomains, err := dbmgr.DBMgr[models.SubDomain](db).Gets()
-	if err == nil {
-		d.subDomains = subDomains
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.subDomains = subDomains
 
 	chVTapPorts, err := dbmgr.DBMgr[models.ChVTapPort](db).GetFields([]string{"vtap_id", "tap_port"})
-	if err == nil {
-		d.chVTapPorts = chVTapPorts
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.chVTapPorts = chVTapPorts
 
 	sysConfigurations, err := dbmgr.DBMgr[models.SysConfiguration](db).Gets()
-	if err == nil {
-		d.sysConfigurations = sysConfigurations
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.sysConfigurations = sysConfigurations
 
 	wanIPs, err := dbmgr.DBMgr[models.WANIP](db).GetFields([]string{"ip", "vifid", "netmask", "domain"})
-	if err == nil {
-		d.wanIPs = wanIPs
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.wanIPs = wanIPs
 
 	lanIPs, err := dbmgr.DBMgr[models.LANIP](db).GetFields([]string{"ip", "vifid", "vl2id", "domain"})
-	if err == nil {
-		d.lanIPs = lanIPs
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.lanIPs = lanIPs
 
 	floatingIPs, err := dbmgr.DBMgr[models.FloatingIP](db).Gets()
-	if err == nil {
-		d.floatingIPs = floatingIPs
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.floatingIPs = floatingIPs
 
 	regions, err := dbmgr.DBMgr[models.Region](db).Gets()
-	if err == nil {
-		d.regions = regions
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.regions = regions
 
 	peerConnections, err := dbmgr.DBMgr[models.PeerConnection](db).Gets()
-	if err == nil {
-		d.peerConnections = peerConnections
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.peerConnections = peerConnections
 
 	podServices, err := dbmgr.DBMgr[models.PodService](db).GetFields([]string{
 		"id", "name", "type", "service_cluster_ip", "pod_namespace_id", "pod_cluster_id", "epc_id", "az", "uid",
 	})
-	if err == nil {
-		d.podServices = podServices
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.podServices = podServices
 
 	podServicePorts, err := dbmgr.DBMgr[models.PodServicePort](db).Gets()
-	if err == nil {
-		d.podServicePorts = podServicePorts
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.podServicePorts = podServicePorts
 
 	redisInstances, err := dbmgr.DBMgr[models.RedisInstance](db).Gets()
-	if err == nil {
-		d.redisInstances = redisInstances
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.redisInstances = redisInstances
 
 	rdsInstances, err := dbmgr.DBMgr[models.RDSInstance](db).Gets()
-	if err == nil {
-		d.rdsInstances = rdsInstances
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.rdsInstances = rdsInstances
 
 	podGroupPorts, err := dbmgr.DBMgr[models.PodGroupPort](db).Gets()
-	if err == nil {
-		d.podGroupPorts = podGroupPorts
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.podGroupPorts = podGroupPorts
+
 	podGroups, err := dbmgr.DBMgr[models.PodGroup](db).GetFields([]string{
 		"id", "name", "type", "uid", "network_mode", "pod_cluster_id", "pod_namespace_id",
 	})
-	if err == nil {
-		d.podGroups = podGroups
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.podGroups = podGroups
+
 	podClusters, err := dbmgr.DBMgr[models.PodCluster](db).Gets()
-	if err == nil {
-		d.podClusters = podClusters
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.podClusters = podClusters
 
 	lbs, err := dbmgr.DBMgr[models.LB](db).Gets()
-	if err == nil {
-		d.lbs = lbs
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.lbs = lbs
 
 	lbTargetServers, err := dbmgr.DBMgr[models.LBTargetServer](db).Gets()
-	if err == nil {
-		d.lbTargetServers = lbTargetServers
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.lbTargetServers = lbTargetServers
 
 	lbListeners, err := dbmgr.DBMgr[models.LBListener](db).Gets()
-	if err == nil {
-		d.lbListeners = lbListeners
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.lbListeners = lbListeners
 
 	nats, err := dbmgr.DBMgr[models.NATGateway](db).Gets()
-	if err == nil {
-		d.nats = nats
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.nats = nats
 
 	vmPodNodeConns, err := dbmgr.DBMgr[models.VMPodNodeConnection](db).Gets()
-	if err == nil {
-		d.vmPodNodeConns = vmPodNodeConns
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.vmPodNodeConns = vmPodNodeConns
 
 	DomainMgr := dbmgr.DBMgr[models.Domain](db)
 	vipDomains, err := DomainMgr.GetBatchFromTypes([]int{QINGCLOUD_PRIVATE, CMB_CMDB})
-	if err == nil {
-		d.vipDomains = vipDomains
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.vipDomains = vipDomains
 
 	skipVTaps, err := dbmgr.DBMgr[models.VTap](db).GetBatchFromTypes([]int{
 		VTAP_TYPE_KVM, VTAP_TYPE_WORKLOAD_V, VTAP_TYPE_POD_VM})
-	if err == nil {
-		d.skipVTaps = skipVTaps
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.skipVTaps = skipVTaps
 
 	resourceGroups, err := dbmgr.DBMgr[models.ResourceGroup](db).Gets()
-	if err == nil {
-		d.resourceGroups = resourceGroups
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.resourceGroups = resourceGroups
 
 	resourceGroupExtraInfos, err := dbmgr.DBMgr[models.ResourceGroupExtraInfo](db).Gets()
-	if err == nil {
-		d.resourceGroupExtraInfos = resourceGroupExtraInfos
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.resourceGroupExtraInfos = resourceGroupExtraInfos
 
 	var acls []*models.ACL
 	err = db.Where("state = ? AND valid = ?", ACL_STATE_ENABLE, ACL_STATE_VALID).Find(&acls).Error
-	if err == nil {
-		d.acls = acls
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.acls = acls
 
 	npbTunnels, err := dbmgr.DBMgr[models.NpbTunnel](db).Gets()
-	if err == nil {
-		d.npbTunnels = npbTunnels
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.npbTunnels = npbTunnels
 
 	npbPolicies, err := dbmgr.DBMgr[models.NpbPolicy](db).GetBatchFromState(ACL_STATE_ENABLE)
-	if err == nil {
-		d.npbPolicies = npbPolicies
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.npbPolicies = npbPolicies
 
 	pcapPolicies, err := dbmgr.DBMgr[models.PcapPolicy](db).GetBatchFromState(ACL_STATE_ENABLE)
-	if err == nil {
-		d.pcapPolicies = pcapPolicies
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.pcapPolicies = pcapPolicies
 
 	cens, err := dbmgr.DBMgr[models.CEN](db).Gets()
-	if err == nil {
-		d.cens = cens
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.cens = cens
 
 	processes, err := dbmgr.DBMgr[models.Process](db).Gets()
-	if err == nil {
-		d.processes = processes
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.processes = processes
 
 	podNSs, err := dbmgr.DBMgr[models.PodNamespace](db).GetFields([]string{"id", "name"})
-	if err == nil {
-		d.podNSs = podNSs
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.podNSs = podNSs
 
 	vtaps, err := dbmgr.DBMgr[models.VTap](db).GetFields([]string{"id", "name", "launch_server_id", "type", "vtap_group_lcuuid"})
-	if err == nil {
-		d.vtaps = vtaps
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.vtaps = vtaps
 
 	vtapGroups, err := dbmgr.DBMgr[models.VTapGroup](db).GetFields([]string{"id", "lcuuid"})
-	if err == nil {
-		d.vtapGroups = vtapGroups
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.vtapGroups = vtapGroups
 
 	chDevices, err := dbmgr.DBMgr[models.ChDevice](db).GetFields([]string{"devicetype", "deviceid", "name"})
-	if err == nil {
-		d.chDevices = chDevices
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.chDevices = chDevices
 
 	vips, err := dbmgr.DBMgr[models.VIP](db).Gets()
-	if err == nil {
-		d.vips = vips
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.vips = vips
 
 	var customServices []*models.CustomService
 	err = db.Order("type asc, id asc").Find(&customServices).Error
-	if err == nil {
-		d.customServices = customServices
-	} else {
+	if err != nil {
 		log.Error(d.Log(err.Error()))
+		return err
 	}
+	d.customServices = customServices
+
+	return nil
 }
