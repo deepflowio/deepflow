@@ -1804,6 +1804,11 @@ inputs:
 
 Synchronization interval for the process GPID mapping table.
 
+When enabled, the agent uses its ID and the local PID to fill a missing local GPID in
+eBPF L7 logs and metrics. Set `inputs.proc.enabled` to `true` and include
+`proc.gprocess_info` in `inputs.proc.process_matcher.[*].enabled_features` for the
+target processes so their process information is synchronized.
+
 '0ns' means disabled. Do not configure a value less than `1s` except for `0ns`.
 It is recommended to configure this value to `10s`.
 

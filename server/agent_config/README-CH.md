@@ -1774,6 +1774,10 @@ inputs:
 
 进程 GPID 映射表的同步周期。
 
+开启后，Agent 按本机 Agent ID 和 PID 查询映射表，补齐 eBPF 七层日志和指标中缺失的本端 GPID。
+请将 `inputs.proc.enabled` 设为 `true`，并在目标进程匹配规则的
+`inputs.proc.process_matcher.[*].enabled_features` 中配置 `proc.gprocess_info`，以同步进程信息。
+
 '0ns' 表示不开启，除 '0ns' 外不要配置小于 `1s` 的值。建议配置为 `10s`。
 
 ### 最小活跃时间 {#inputs.proc.min_lifetime}
