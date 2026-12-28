@@ -111,7 +111,7 @@ func (v *VTapCheck) launchServerCheck(db *mysql.DB) {
 
 	err := db.Unscoped().Select("id", "lcuuid", "name", "ip", "region", "az", "deleted_at").Find(&hosts).Error
 	if err != nil {
-		log.Error(err, db.LogPrefixORGID)
+		log.Error(err.Error(), db.LogPrefixORGID)
 		return
 	}
 	launchServerToHost := make(map[string]mysqlmodel.Host)
@@ -121,7 +121,7 @@ func (v *VTapCheck) launchServerCheck(db *mysql.DB) {
 
 	err = db.Unscoped().Select("id", "lcuuid", "name", "region", "az", "deleted_at").Find(&vms).Error
 	if err != nil {
-		log.Error(err, db.LogPrefixORGID)
+		log.Error(err.Error(), db.LogPrefixORGID)
 		return
 	}
 	lcuuidToVM := make(map[string]mysqlmodel.VM)
@@ -131,7 +131,7 @@ func (v *VTapCheck) launchServerCheck(db *mysql.DB) {
 
 	err = db.Unscoped().Select("id", "lcuuid", "name", "region", "az", "deleted_at").Find(&podNodes).Error
 	if err != nil {
-		log.Error(err, db.LogPrefixORGID)
+		log.Error(err.Error(), db.LogPrefixORGID)
 		return
 	}
 	lcuuidToPodNode := make(map[string]mysqlmodel.PodNode)
@@ -141,7 +141,7 @@ func (v *VTapCheck) launchServerCheck(db *mysql.DB) {
 
 	err = db.Select("id", "type", "lcuuid", "name", "launch_server_id", "region", "type", "launch_server").Find(&vtaps).Error
 	if err != nil {
-		log.Error(err, db.LogPrefixORGID)
+		log.Error(err.Error(), db.LogPrefixORGID)
 		return
 	}
 	for _, vtap := range vtaps {
@@ -158,7 +158,11 @@ func (v *VTapCheck) launchServerCheck(db *mysql.DB) {
 						"update vtap (%s) name from %s to %s",
 						vtap.Lcuuid, vtap.Name, vtapName, db.LogPrefixORGID,
 					)
-					db.Model(&vtap).Update("name", vtapName)
+					err = db.Model(&vtap).Update("name", vtapName).Error
+					if err != nil {
+						log.Errorf("update vtap name failed: %s", err.Error(), db.LogPrefixORGID)
+						continue
+					}
 				}
 				// check and update launch_server_id
 				if vtap.LaunchServerID != vm.ID {
@@ -166,7 +170,11 @@ func (v *VTapCheck) launchServerCheck(db *mysql.DB) {
 						"update vtap (%s) launch_server_id from %d to %d",
 						vtap.Lcuuid, vtap.LaunchServerID, vm.ID, db.LogPrefixORGID,
 					)
-					db.Model(&vtap).Update("launch_server_id", vm.ID)
+					err = db.Model(&vtap).Update("launch_server_id", vm.ID).Error
+					if err != nil {
+						log.Errorf("update vtap launch_server_id failed: %s", err.Error(), db.LogPrefixORGID)
+						continue
+					}
 				}
 				// check and update region
 				if vtap.Region != vm.Region {
@@ -174,7 +182,11 @@ func (v *VTapCheck) launchServerCheck(db *mysql.DB) {
 						"update vtap (%s) region from %s to %s",
 						vtap.Lcuuid, vtap.Region, vm.Region, db.LogPrefixORGID,
 					)
-					db.Model(&vtap).Update("region", vm.Region)
+					err = db.Model(&vtap).Update("region", vm.Region).Error
+					if err != nil {
+						log.Errorf("update vtap region failed: %s", err.Error(), db.LogPrefixORGID)
+						continue
+					}
 				}
 				// check and update az
 				if vtap.AZ != vm.AZ {
@@ -182,7 +194,11 @@ func (v *VTapCheck) launchServerCheck(db *mysql.DB) {
 						"update vtap (%s) az from %s to %s",
 						vtap.Lcuuid, vtap.AZ, vm.AZ, db.LogPrefixORGID,
 					)
-					db.Model(&vtap).Update("az", vm.AZ)
+					err = db.Model(&vtap).Update("az", vm.AZ).Error
+					if err != nil {
+						log.Errorf("update vtap az failed: %s", err.Error(), db.LogPrefixORGID)
+						continue
+					}
 				}
 			}
 
@@ -198,7 +214,11 @@ func (v *VTapCheck) launchServerCheck(db *mysql.DB) {
 						"update vtap (%s) name from %s to %s",
 						vtap.Lcuuid, vtap.Name, vtapName, db.LogPrefixORGID,
 					)
-					db.Model(&vtap).Update("name", vtapName)
+					err = db.Model(&vtap).Update("name", vtapName).Error
+					if err != nil {
+						log.Errorf("update vtap name failed: %s", err.Error(), db.LogPrefixORGID)
+						continue
+					}
 				}
 				// check and update launch_server_id
 				if vtap.LaunchServerID != host.ID {
@@ -206,7 +226,11 @@ func (v *VTapCheck) launchServerCheck(db *mysql.DB) {
 						"update vtap (%s) launch_server_id from %d to %d",
 						vtap.Lcuuid, vtap.LaunchServerID, host.ID, db.LogPrefixORGID,
 					)
-					db.Model(&vtap).Update("launch_server_id", host.ID)
+					err = db.Model(&vtap).Update("launch_server_id", host.ID).Error
+					if err != nil {
+						log.Errorf("update vtap launch_server_id failed: %s", err.Error(), db.LogPrefixORGID)
+						continue
+					}
 				}
 				// check and update region
 				if vtap.Region != host.Region {
@@ -214,7 +238,11 @@ func (v *VTapCheck) launchServerCheck(db *mysql.DB) {
 						"update vtap (%s) region from %s to %s",
 						vtap.Lcuuid, vtap.Region, host.Region, db.LogPrefixORGID,
 					)
-					db.Model(&vtap).Update("region", host.Region)
+					err = db.Model(&vtap).Update("region", host.Region).Error
+					if err != nil {
+						log.Errorf("update vtap region failed: %s", err.Error(), db.LogPrefixORGID)
+						continue
+					}
 				}
 				// check and update az
 				if vtap.AZ != host.AZ {
@@ -222,7 +250,11 @@ func (v *VTapCheck) launchServerCheck(db *mysql.DB) {
 						"update vtap (%s) az from %s to %s",
 						vtap.Lcuuid, vtap.AZ, host.AZ, db.LogPrefixORGID,
 					)
-					db.Model(&vtap).Update("az", host.AZ)
+					err = db.Model(&vtap).Update("az", host.AZ).Error
+					if err != nil {
+						log.Errorf("update vtap az failed: %s", err.Error(), db.LogPrefixORGID)
+						continue
+					}
 				}
 			}
 		case common.VTAP_TYPE_POD_HOST, common.VTAP_TYPE_POD_VM:
@@ -242,7 +274,11 @@ func (v *VTapCheck) launchServerCheck(db *mysql.DB) {
 						"update vtap (%s) name from %s to %s",
 						vtap.Lcuuid, vtap.Name, vtapName, db.LogPrefixORGID,
 					)
-					db.Model(&vtap).Update("name", vtapName)
+					err = db.Model(&vtap).Update("name", vtapName).Error
+					if err != nil {
+						log.Errorf("update vtap name failed: %s", err.Error(), db.LogPrefixORGID)
+						continue
+					}
 				}
 				// check and update launch_server_id
 				if vtap.LaunchServerID != podNode.ID {
@@ -250,7 +286,11 @@ func (v *VTapCheck) launchServerCheck(db *mysql.DB) {
 						"update vtap (%s) launch_server_id from %d to %d",
 						vtap.Lcuuid, vtap.LaunchServerID, podNode.ID, db.LogPrefixORGID,
 					)
-					db.Model(&vtap).Update("launch_server_id", podNode.ID)
+					err = db.Model(&vtap).Update("launch_server_id", podNode.ID).Error
+					if err != nil {
+						log.Errorf("update vtap launch_server_id failed: %s", err.Error(), db.LogPrefixORGID)
+						continue
+					}
 				}
 				// check and update region
 				if vtap.Region != podNode.Region {
@@ -258,7 +298,11 @@ func (v *VTapCheck) launchServerCheck(db *mysql.DB) {
 						"update vtap (%s) region from %s to %s",
 						vtap.Lcuuid, vtap.Region, podNode.Region, db.LogPrefixORGID,
 					)
-					db.Model(&vtap).Update("region", podNode.Region)
+					err = db.Model(&vtap).Update("region", podNode.Region).Error
+					if err != nil {
+						log.Errorf("update vtap region failed: %s", err.Error(), db.LogPrefixORGID)
+						continue
+					}
 				}
 				// check and update az
 				if vtap.AZ != podNode.AZ {
@@ -266,7 +310,11 @@ func (v *VTapCheck) launchServerCheck(db *mysql.DB) {
 						"update vtap (%s) az from %s to %s",
 						vtap.Lcuuid, vtap.AZ, podNode.AZ, db.LogPrefixORGID,
 					)
-					db.Model(&vtap).Update("az", podNode.AZ)
+					err = db.Model(&vtap).Update("az", podNode.AZ).Error
+					if err != nil {
+						log.Errorf("update vtap az failed: %s", err.Error(), db.LogPrefixORGID)
+						continue
+					}
 				}
 			}
 		case common.VTAP_TYPE_K8S_SIDECAR:
@@ -290,7 +338,11 @@ func (v *VTapCheck) launchServerCheck(db *mysql.DB) {
 						"update vtap (%s) name from %s to %s",
 						vtap.Lcuuid, vtap.Name, vtapName, db.LogPrefixORGID,
 					)
-					db.Model(&vtap).Update("name", vtapName)
+					err = db.Model(&vtap).Update("name", vtapName).Error
+					if err != nil {
+						log.Errorf("update vtap name failed: %s", err.Error(), db.LogPrefixORGID)
+						continue
+					}
 				}
 				// check and update launch_server_id
 				if vtap.LaunchServerID != pod.ID {
@@ -298,7 +350,11 @@ func (v *VTapCheck) launchServerCheck(db *mysql.DB) {
 						"update vtap (%s) launch_server_id from %d to %d",
 						vtap.Lcuuid, vtap.LaunchServerID, pod.ID, db.LogPrefixORGID,
 					)
-					db.Model(&vtap).Update("launch_server_id", pod.ID)
+					err = db.Model(&vtap).Update("launch_server_id", pod.ID).Error
+					if err != nil {
+						log.Errorf("update vtap launch_server_id failed: %s", err.Error(), db.LogPrefixORGID)
+						continue
+					}
 				}
 				// check and update region
 				if vtap.Region != pod.Region {
@@ -306,14 +362,22 @@ func (v *VTapCheck) launchServerCheck(db *mysql.DB) {
 						"update vtap (%s) region from %s to %s",
 						vtap.Lcuuid, vtap.Region, pod.Region, db.LogPrefixORGID,
 					)
-					db.Model(&vtap).Update("region", pod.Region)
+					err = db.Model(&vtap).Update("region", pod.Region).Error
+					if err != nil {
+						log.Errorf("update vtap region failed: %s", err.Error(), db.LogPrefixORGID)
+						continue
+					}
 				}
 				if vtap.AZ != pod.AZ {
 					log.Infof(
 						"update vtap (%s) az from %s to %s",
 						vtap.Lcuuid, vtap.AZ, pod.AZ, db.LogPrefixORGID,
 					)
-					db.Model(&vtap).Update("az", pod.AZ)
+					err = db.Model(&vtap).Update("az", pod.AZ).Error
+					if err != nil {
+						log.Errorf("update vtap az failed: %s", err.Error(), db.LogPrefixORGID)
+						continue
+					}
 				}
 			}
 		}
@@ -329,7 +393,10 @@ func (v *VTapCheck) typeCheck(db *mysql.DB) {
 
 	log.Debugf("vtap type check start", db.LogPrefixORGID)
 
-	db.Select("id", "lcuuid", "name", "ip").Find(&podNodes)
+	if err := db.Select("id", "lcuuid", "name", "ip").Find(&podNodes).Error; err != nil {
+		log.Error(err.Error(), db.LogPrefixORGID)
+		return
+	}
 	idToPodNode := make(map[int]mysqlmodel.PodNode)
 	lcuuidToPodNode := make(map[string]mysqlmodel.PodNode)
 	for _, podNode := range podNodes {
@@ -337,7 +404,11 @@ func (v *VTapCheck) typeCheck(db *mysql.DB) {
 		lcuuidToPodNode[podNode.Lcuuid] = podNode
 	}
 
-	db.Find(&conns)
+	err := db.Find(&conns).Error
+	if err != nil {
+		log.Errorf("query vm pod node connections failed: %s", err.Error(), db.LogPrefixORGID)
+		return
+	}
 	vmIDToPodNodeID := make(map[int]int)
 	podNodeIDToVMID := make(map[int]int)
 	for _, conn := range conns {
@@ -348,21 +419,27 @@ func (v *VTapCheck) typeCheck(db *mysql.DB) {
 	if err := db.Select("id", "htype").Where(
 		"htype in ?", []int{common.VM_HTYPE_BM_C, common.VM_HTYPE_BM_N, common.VM_HTYPE_BM_S},
 	).Find(&vms).Error; err != nil {
-		log.Error(err, db.LogPrefixORGID)
+		log.Error(err.Error(), db.LogPrefixORGID)
+		return
 	}
 	vmIDToVMType := make(map[int]int)
 	for _, vm := range vms {
 		vmIDToVMType[vm.ID] = vm.HType
 	}
 
-	db.Where(
+	err = db.Where(
 		"type IN (?)",
 		[]int{common.VTAP_TYPE_WORKLOAD_V, common.VTAP_TYPE_WORKLOAD_P, common.VTAP_TYPE_POD_HOST},
-	).Find(&vtaps)
+	).Find(&vtaps).Error
+	if err != nil {
+		log.Errorf("query vtaps failed: %s", err.Error(), db.LogPrefixORGID)
+		return
+	}
 	for _, vtap := range vtaps {
 		if vtap.Type == common.VTAP_TYPE_WORKLOAD_V || vtap.Type == common.VTAP_TYPE_WORKLOAD_P {
 			var vm mysqlmodel.VM
-			if ret := db.Where("lcuuid = ?", vtap.Lcuuid).First(&vm); ret.Error != nil {
+			if err := db.Where("lcuuid = ?", vtap.Lcuuid).First(&vm).Error; err != nil {
+				log.Debugf("get vm for vtap (%s) failed: %s", vtap.Lcuuid, err.Error(), db.LogPrefixORGID)
 				continue
 			}
 			podNodeID, ok := vmIDToPodNodeID[vm.ID]
@@ -402,7 +479,11 @@ func (v *VTapCheck) typeCheck(db *mysql.DB) {
 			"delete vtap (%s) type (%d), because has vm_pod_node_connection",
 			vtap.Name, vtap.Type, db.LogPrefixORGID,
 		)
-		db.Delete(&vtap)
+		err = db.Delete(&vtap).Error
+		if err != nil {
+			log.Errorf("delete vtap failed: %s", err.Error(), db.LogPrefixORGID)
+			return
+		}
 	}
 
 	log.Debugf("vtap type check end", db.LogPrefixORGID)
@@ -410,10 +491,14 @@ func (v *VTapCheck) typeCheck(db *mysql.DB) {
 
 func (v *VTapCheck) deleteLostVTap(db *mysql.DB) {
 	var vtaps []*mysqlmodel.VTap
-	db.Where("state = ? and type not in (?)",
+	err := db.Where("state = ? and type not in (?)",
 		common.VTAP_STATE_NOT_CONNECTED,
 		[]int{common.VTAP_TYPE_DEDICATED, common.VTAP_TYPE_TUNNEL_DECAPSULATION},
-	).Find(&vtaps)
+	).Find(&vtaps).Error
+	if err != nil {
+		log.Errorf("query lost vtaps failed: %s", err.Error(), db.LogPrefixORGID)
+		return
+	}
 
 	if len(vtaps) == 0 {
 		return
@@ -433,5 +518,10 @@ func (v *VTapCheck) deleteLostVTap(db *mysql.DB) {
 			)
 		}
 	}
-	db.Delete(&vtaps, ids)
+	err = db.Delete(&vtaps, ids).Error
+	if err != nil {
+		log.Errorf("delete lost vtaps failed: %s", err.Error(), db.LogPrefixORGID)
+		return
+	}
+	return
 }

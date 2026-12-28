@@ -251,15 +251,23 @@ func (s *SyncStorage) refreshDatabase() {
 				log.Errorf("get mysql session failed: %s", err.Error(), logger.NewORGPrefix(orgID))
 				continue
 			}
+			
 			vTaps := []mysqlmodel.VTap{}
+			if err := db.Select("id").Find(&vTaps).Error; err != nil {
+				log.Errorf("get vTaps failed: %s", err.Error(), logger.NewORGPrefix(orgID))
+				continue
+			}
 			vTapIDs := map[int]bool{}
-			storages := []model.GenesisStorage{}
-			invalidStorages := []model.GenesisStorage{}
-			db.Select("id").Find(&vTaps)
-			db.Where("node_ip = ?", s.nodeIP).Find(&storages)
 			for _, v := range vTaps {
 				vTapIDs[v.ID] = false
 			}
+
+			storages := []model.GenesisStorage{}
+			if err := db.Where("node_ip = ?", s.nodeIP).Find(&storages).Error; err != nil {
+				log.Errorf("get storages failed: %s", err.Error(), logger.NewORGPrefix(orgID))
+				continue
+			}
+			invalidStorages := []model.GenesisStorage{}
 			for _, s := range storages {
 				if _, ok := vTapIDs[int(s.VtapID)]; !ok {
 					invalidStorages = append(invalidStorages, s)
