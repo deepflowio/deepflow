@@ -344,7 +344,11 @@ func (c *ControllerCheck) vtapControllerAlloc(orgDB *mysql.DB, excludeIP string)
 	}
 
 	// 获取可用区中的控制器IP
-	orgDB.Where("region IN (?)", regionLcuuids.ToSlice()).Find(&azControllerConns)
+	err := orgDB.Where("region IN (?)", regionLcuuids.ToSlice()).Find(&azControllerConns).Error
+	if err != nil {
+		log.Error(err, orgDB.LogPrefixORGID)
+		return
+	}
 	azToControllerIPs := make(map[string][]string)
 	for _, conn := range azControllerConns {
 		if conn.AZ == "ALL" {
@@ -429,6 +433,7 @@ func (c *ControllerCheck) azConnectionCheck(orgDB *mysql.DB) {
 
 	if err := orgDB.Find(&azControllerConns).Error; err != nil {
 		log.Error(err, orgDB.LogPrefixORGID)
+		return
 	}
 	for _, conn := range azControllerConns {
 		if conn.AZ == "ALL" {
