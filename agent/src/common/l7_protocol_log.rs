@@ -582,20 +582,13 @@ pub struct TimeoutCache {
 impl TimeoutCache {
     pub fn pop_timeout_count(&mut self, flow_id: u64, flow_end: bool, is_reversed: bool) -> u64 {
         let entry = self.get_or_insert_mut(flow_id);
-        let index = if is_reversed { 1 } else { 0 };
+        let index = usize::from(is_reversed);
+        let mut count = std::mem::take(&mut entry.timeout[index]);
         if flow_end {
-            let v = entry.in_cache[index] + entry.timeout[index];
-            self.flows.pop(&flow_id);
-            self.cache_len
-                .store(self.flows.len() as u64, Ordering::Relaxed);
-
-            v
-        } else {
-            let v = entry.timeout[index];
-            entry.timeout[index] = 0;
-
-            v
+            // The closing path removes the entry after reporting both directions.
+            count += std::mem::take(&mut entry.in_cache[index]);
         }
+        count
     }
 
     pub fn get_or_insert_mut(&mut self, flow_id: u64) -> &mut TimeoutCacheEntry {

@@ -138,6 +138,11 @@ impl TapPort {
         )
     }
 
+    pub(crate) fn ebpf_process_id(&self) -> Option<u32> {
+        self.is_from(Self::FROM_EBPF)
+            .then(|| self.0 as u32 & ((1 << Self::DATA_SOURCE_OFFSET) - 1))
+    }
+
     pub fn split_fields(&self) -> (u32, u8, TunnelType) {
         (
             self.0 as u32,

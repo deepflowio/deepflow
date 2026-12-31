@@ -2072,68 +2072,92 @@ impl FlowMap {
         }
     }
 
+    fn ebpf_timeout_gpid(&mut self, flow: &Flow) -> Option<(usize, NonZeroU32)> {
+        let local = match flow.tap_side {
+            TapSide::ClientProcess => FLOW_METRICS_PEER_SRC,
+            TapSide::ServerProcess => FLOW_METRICS_PEER_DST,
+            _ => return None,
+        };
+        if flow.flow_metrics_peers[local].gpid != 0 {
+            return None;
+        }
+
+        // eBPF assigns socket IDs to (TGID, fd), and the capture port keeps the TGID.
+        let pid = flow.flow_key.tap_port.ebpf_process_id()?;
+        self.process_gpid.refresh();
+        let gpid = self
+            .process_gpid
+            .lookup_by_pid(u32::from(flow.flow_key.agent_id), pid);
+        NonZeroU32::new(gpid).map(|gpid| (local, gpid))
+    }
+
     fn flush_l7_perf_stats(
         &mut self,
+        config: &FlowConfig,
         collect_stats: bool,
         tagged_flow: Arc<BatchedBox<TaggedFlow>>,
         flow_end: bool,
         cached_l7_perf_stats: Option<(L7PerfStats, L7PerfStats)>,
     ) {
-        if collect_stats {
-            let flow = &tagged_flow.flow;
-            if let Some(flow_perf) = flow.flow_perf_stats.as_ref() {
-                let mut perf_cache = self.perf_cache.borrow_mut();
-                let (forward, backward) = if flow_end {
-                    cached_l7_perf_stats.unwrap_or_else(|| {
-                        perf_cache
-                            .rrt_cache
-                            .collect_flow_perf_stats(flow.flow_id)
-                            .unwrap_or_default()
-                    })
-                } else {
-                    (L7PerfStats::default(), L7PerfStats::default())
-                };
-                let l7_stats = L7Stats {
-                    stats: L7PerfStats {
-                        err_timeout: perf_cache.timeout_cache.pop_timeout_count(
-                            flow.flow_id,
-                            flow_end,
-                            false,
-                        ) as u32,
-                        ..forward
-                    },
-                    flow_id: flow.flow_id,
-                    signal_source: flow.signal_source,
-                    time_in_second: self.start_time,
-                    l7_protocol: flow_perf.l7_protocol,
-                    mini_flow: MiniFlow::from(flow),
-                    is_reversed: false,
-                    ..Default::default()
-                };
-                self.l7_stats_output
-                    .send(self.l7_stats_allocator.allocate_one_with(l7_stats));
+        if !collect_stats {
+            return;
+        }
+        let flow = &tagged_flow.flow;
+        let Some(flow_perf) = flow.flow_perf_stats.as_ref() else {
+            return;
+        };
 
-                let l7_stats = L7Stats {
-                    stats: L7PerfStats {
-                        err_timeout: perf_cache.timeout_cache.pop_timeout_count(
-                            flow.flow_id,
-                            flow_end,
-                            true,
-                        ) as u32,
-                        ..backward
-                    },
-                    flow_id: flow.flow_id,
-                    signal_source: flow.signal_source,
-                    time_in_second: self.start_time,
-                    l7_protocol: flow_perf.l7_protocol,
-                    mini_flow: MiniFlow::from(flow),
-                    is_reversed: true,
-                    ..Default::default()
-                };
+        let stats_by_direction = {
+            let mut perf_cache = self.perf_cache.borrow_mut();
+            let (forward, backward) = if flow_end {
+                cached_l7_perf_stats.unwrap_or_else(|| {
+                    perf_cache
+                        .rrt_cache
+                        .collect_flow_perf_stats(flow.flow_id)
+                        .unwrap_or_default()
+                })
+            } else {
+                (L7PerfStats::default(), L7PerfStats::default())
+            };
+            [(false, forward), (true, backward)].map(|(is_reversed, mut stats)| {
+                stats.err_timeout =
+                    perf_cache
+                        .timeout_cache
+                        .pop_timeout_count(flow.flow_id, flow_end, is_reversed)
+                        as u32;
+                (is_reversed, stats)
+            })
+        };
 
-                self.l7_stats_output
-                    .send(self.l7_stats_allocator.allocate_one_with(l7_stats));
+        let local_gpid = if !config.process_gpid_sync_interval.is_zero()
+            && stats_by_direction
+                .iter()
+                .any(|(_, stats)| stats.err_timeout != 0)
+        {
+            self.ebpf_timeout_gpid(flow)
+        } else {
+            None
+        };
+        for (is_reversed, stats) in stats_by_direction {
+            let mut mini_flow = MiniFlow::from(flow);
+            if stats.err_timeout != 0 {
+                if let Some((local, gpid)) = local_gpid {
+                    mini_flow.peers[local].gpid = gpid.get();
+                    mini_flow.gpid_from_local_pid = true;
+                }
             }
+            let l7_stats = L7Stats {
+                stats,
+                flow_id: flow.flow_id,
+                signal_source: flow.signal_source,
+                time_in_second: self.start_time,
+                l7_protocol: flow_perf.l7_protocol,
+                mini_flow,
+                is_reversed,
+                ..Default::default()
+            };
+            self.l7_stats_output
+                .send(self.l7_stats_allocator.allocate_one_with(l7_stats));
         }
     }
 
@@ -2238,6 +2262,7 @@ impl FlowMap {
         let flow_id = tagged_flow.flow.flow_id;
 
         self.flush_l7_perf_stats(
+            config.flow,
             collect_stats,
             tagged_flow.clone(),
             true,
@@ -2292,7 +2317,7 @@ impl FlowMap {
                 self.tagged_flow_allocator
                     .allocate_one_with(node.tagged_flow.clone()),
             );
-            self.flush_l7_perf_stats(collect_stats, tagged_flow.clone(), false, None);
+            self.flush_l7_perf_stats(config, collect_stats, tagged_flow.clone(), false, None);
             self.push_to_flow_stats_queue(tagged_flow);
             node.reset_flow_stat_info();
         }
@@ -2938,10 +2963,48 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    #[test]
-    fn ebpf_local_gpid_reaches_logs_and_metrics() {
+    fn ebpf_http_packet(
+        payload: &mut [u8],
+        timestamp: Duration,
+        cap_seq: u64,
+        pid: u32,
+        is_request: bool,
+        local_is_client: bool,
+    ) -> MetaPacket<'_> {
         use crate::ebpf::{DATA_SOURCE_SYSCALL, SK_BPF_DATA, SOCK_DIR_RCV, SOCK_DIR_SND};
 
+        // The C record contains only integers, bools, arrays and a raw pointer.
+        let mut event: SK_BPF_DATA = unsafe { mem::zeroed() };
+        event.process_id = pid;
+        event.thread_id = pid + 1;
+        event.source = DATA_SOURCE_SYSCALL;
+        event.socket_id = 1;
+        event.socket_role = if local_is_client { 1 } else { 2 };
+        event.direction = if is_request == local_is_client {
+            SOCK_DIR_SND
+        } else {
+            SOCK_DIR_RCV
+        };
+        event.tuple.laddr[..4].copy_from_slice(&[10, 0, 0, 1]);
+        event.tuple.raddr[..4].copy_from_slice(&[10, 0, 0, 2]);
+        event.tuple.addr_len = 4;
+        event.tuple.protocol = u8::from(IpProtocol::TCP);
+        (event.tuple.lport, event.tuple.rport) = if local_is_client {
+            (33678, 80)
+        } else {
+            (80, 33678)
+        };
+        event.timestamp = timestamp.as_micros() as u64;
+        event.cap_seq = cap_seq;
+        event.syscall_len = payload.len() as u64;
+        event.cap_len = payload.len() as u32;
+        event.cap_data = payload.as_mut_ptr().cast();
+        unsafe { MetaPacket::from_ebpf(&mut event) }.unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ebpf_local_gpid_reaches_logs_and_metrics() {
         const AGENT_ID: u16 = 102;
         const PID: u32 = 2202;
         const GPID: u32 = 9004;
@@ -2990,35 +3053,15 @@ mod tests {
             .into_iter()
             .enumerate()
             {
-                // The C record contains only integers, bools, arrays and a raw pointer.
-                let mut event: SK_BPF_DATA = unsafe { mem::zeroed() };
                 let mut payload = payload.to_vec();
-                event.process_id = PID;
-                event.thread_id = PID + 1;
-                event.source = DATA_SOURCE_SYSCALL;
-                event.socket_id = 1;
-                event.socket_role = if local_is_client { 1 } else { 2 };
-                event.direction = if is_request == local_is_client {
-                    SOCK_DIR_SND
-                } else {
-                    SOCK_DIR_RCV
-                };
-                event.tuple.laddr[..4].copy_from_slice(&[10, 0, 0, 1]);
-                event.tuple.raddr[..4].copy_from_slice(&[10, 0, 0, 2]);
-                event.tuple.addr_len = 4;
-                event.tuple.protocol = u8::from(IpProtocol::TCP);
-                (event.tuple.lport, event.tuple.rport) = if local_is_client {
-                    (33678, 80)
-                } else {
-                    (80, 33678)
-                };
-                event.timestamp = now.as_micros() as u64 + i as u64 + 1;
-                event.cap_seq = i as u64;
-                event.syscall_len = payload.len() as u64;
-                event.cap_len = payload.len() as u32;
-                event.cap_data = payload.as_mut_ptr().cast();
-
-                let mut packet = unsafe { MetaPacket::from_ebpf(&mut event) }.unwrap();
+                let mut packet = ebpf_http_packet(
+                    &mut payload,
+                    now + Duration::from_micros(i as u64 + 1),
+                    i as u64,
+                    PID,
+                    is_request,
+                    local_is_client,
+                );
                 flow_map.inject_meta_packet(&config, &mut packet);
             }
             flow_map.l7_log_output.flush();
@@ -3081,6 +3124,126 @@ mod tests {
             assert_eq!(
                 [request.base_info.gpid_0, request.base_info.gpid_1],
                 expected_gpids
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ebpf_local_gpid_uses_current_mapping_for_timeout_reports() {
+        const AGENT_ID: u16 = 102;
+        const PID: u32 = 2202;
+        const GPID: u32 = 9004;
+
+        for (local_is_client, socket_gpid) in [(true, 0), (false, 0), (false, GPID + 1)] {
+            let table = ProcessGpidTable::default();
+            let (mut module_config, mut flow_map, _, _log_receiver) =
+                _new_flow_map_and_receiver_with_process_gpid(
+                    AgentType::TtProcess,
+                    None,
+                    false,
+                    table.clone(),
+                );
+            module_config.flow.agent_id = AGENT_ID;
+            module_config.flow.process_gpid_sync_interval = Duration::from_secs(10);
+            module_config.log_parser.l7_log_session_aggr_max_timeout = Duration::from_secs(8);
+            flow_map.pseq_output = None;
+            let debugger = QueueDebugger::new();
+            let (sender, receiver, _) = queue::bounded_with_debug(16, "", &debugger);
+            flow_map.l7_stats_output.queue = sender;
+            let config = Config {
+                flow: &module_config.flow,
+                log_parser: &module_config.log_parser,
+                collector: &module_config.collector,
+                ebpf: None,
+            };
+            let now = SystemTime::now().duration_since(time::UNIX_EPOCH).unwrap();
+            let now = Duration::from_secs(now.as_secs());
+            flow_map.reset_start_time(now);
+
+            let mut payload = b"GET / HTTP/1.1\r\nHost: test\r\n\r\n".to_vec();
+            let mut packet = ebpf_http_packet(
+                &mut payload,
+                now + Duration::from_micros(1),
+                0,
+                PID,
+                true,
+                local_is_client,
+            );
+            packet.endpoint_data = Some(EndpointDataPov::new(Arc::new(EndpointData::new(
+                EndpointInfo {
+                    l2_end: packet.lookup_key.l2_end_0,
+                    ..Default::default()
+                },
+                EndpointInfo {
+                    l2_end: packet.lookup_key.l2_end_1,
+                    ..Default::default()
+                },
+            ))));
+            if local_is_client {
+                packet.gpid_0 = socket_gpid;
+            } else {
+                packet.gpid_1 = socket_gpid;
+            }
+            flow_map.inject_meta_packet(&config, &mut packet);
+            flow_map.l7_stats_output.flush();
+            let request = receiver.recv(Some(DEFAULT_DURATION)).unwrap();
+            let local = usize::from(!local_is_client);
+            assert_eq!(request.stats.request_count, 1);
+            assert_eq!(request.mini_flow.peers[local].gpid, socket_gpid);
+
+            let key = (u64::from(AGENT_ID) << 32) | u64::from(PID);
+            table.update_for_test(1, AHashMap::from_iter([(key, GPID)]));
+            // Simulate one expired and one pending reverse request.
+            {
+                let mut cache = flow_map.perf_cache.borrow_mut();
+                let entry = cache.timeout_cache.get_or_insert_mut(packet.flow_id);
+                entry.timeout[1] = 2;
+                entry.in_cache[1] = 1;
+            }
+
+            let timeout_gpid = if socket_gpid == 0 { GPID } else { socket_gpid };
+            let mut reports = Vec::with_capacity(16);
+            for (delay, close_type, expected) in [
+                (2, CloseType::ForcedReport, &[(true, 2)][..]),
+                (12, CloseType::Timeout, &[(false, 1), (true, 1)][..]),
+            ] {
+                flow_map.inject_flush_ticker(
+                    &config,
+                    now + Duration::from_secs(delay) + config.flow.packet_delay,
+                );
+                flow_map.l7_stats_output.flush();
+                receiver
+                    .recv_all(&mut reports, Some(DEFAULT_DURATION))
+                    .unwrap();
+                for report in reports
+                    .iter()
+                    .filter(|report| report.stats.err_timeout == 0)
+                {
+                    assert_eq!(report.mini_flow.peers[local].gpid, socket_gpid);
+                    assert!(!report.mini_flow.gpid_from_local_pid);
+                }
+                let timeouts = reports
+                    .iter()
+                    .filter(|report| report.stats.err_timeout != 0)
+                    .map(|report| {
+                        assert_eq!(report.mini_flow.close_type, close_type);
+                        assert_eq!(report.mini_flow.peers[local].gpid, timeout_gpid);
+                        assert_eq!(report.mini_flow.peers[1 - local].gpid, 0);
+                        assert_eq!(report.mini_flow.gpid_from_local_pid, socket_gpid == 0);
+                        (report.is_reversed, report.stats.err_timeout)
+                    });
+                assert!(timeouts.eq(expected.iter().copied()));
+                reports.clear();
+            }
+            assert_eq!(
+                flow_map
+                    .perf_cache
+                    .borrow()
+                    .counters()
+                    .timeout_cache_len
+                    .load(Ordering::Relaxed),
+                0
             );
         }
     }
